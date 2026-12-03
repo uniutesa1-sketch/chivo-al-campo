@@ -119,22 +119,25 @@ function getBackupConfig(db) {
     habilitado: cfg.habilitado !== false,
     intervaloMinutos: Math.max(1, parseInt(cfg.intervaloMinutos) || 30),
     retencionMaxima: Math.max(3, parseInt(cfg.retencionMaxima) || 20),
+    driveWebhookUrl: cfg.driveWebhookUrl || (process.env.GDRIVE_WEBHOOK_URL || '').trim(),
+    driveFolderName: cfg.driveFolderName || 'Backups_SQL_Chivo_al_Campo',
+    driveFolderUrl: cfg.driveFolderUrl || null,
     ultimoBackup: cfg.ultimoBackup || null,
     proximoBackup: cfg.proximoBackup || null
   };
 }
 
-async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup GitHub Scheduler') {
+async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Google Drive') {
   try {
-    const cloudCfg = sqlBackupService.getCloudConfig();
+    const db = readDB();
+    const cloudCfg = sqlBackupService.getCloudConfig(db);
     if (!cloudCfg.configured) {
       return {
         ok: false,
-        error: 'GitHub Backup no configurado (defina GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO en Cloud Run o .env).'
+        error: 'Google Drive aún no está vinculado. Pegue la URL de Google Apps Script (/exec) en la pestaña Auto-Backup .SQL y guarde.'
       };
     }
 
-    const db = readDB();
     const cfg = getBackupConfig(db);
     const resultado = await sqlBackupService.executeSqlBackup(db, {
       tipo,
@@ -144,6 +147,7 @@ async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = '
 
     db.backupConfig = {
       ...cfg,
+      driveFolderUrl: resultado.folderUrl || cfg.driveFolderUrl,
       ultimoBackup: resultado.fecha,
       proximoBackup: cfg.habilitado
         ? new Date(Date.now() + cfg.intervaloMinutos * 60 * 1000).toISOString()
@@ -153,15 +157,14 @@ async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = '
     logAudit({
       db,
       usuario: generadoPor,
-      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático (GitHub)' : 'Gerencia',
+      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático (Drive)' : 'Gerencia',
       modulo: 'BACKUP_SQL',
-      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO_GITHUB' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA_GITHUB' : 'BACKUP_SQL_MANUAL_GITHUB'),
+      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO_DRIVE' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA_DRIVE' : 'BACKUP_SQL_MANUAL_DRIVE'),
       severidad: 'EXITO',
-      detalle: `Respaldo SQL subido a GitHub (${resultado.repo} • ${resultado.branch}): ${resultado.filename} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
+      detalle: `Respaldo SQL guardado en Google Drive (${cfg.driveFolderName}): ${resultado.filename} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
       metadatos: {
         filename: resultado.filename,
-        githubUrl: resultado.githubUrl,
-        repo: resultado.repo,
+        driveUrl: resultado.driveUrl,
         sizeKB: resultado.sizeKB,
         sha256: resultado.sha256,
         tipo
@@ -172,14 +175,14 @@ async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = '
     io.emit('backup_sql_creado', { backup: resultado, config: db.backupConfig });
     return { ok: true, backup: resultado };
   } catch (err) {
-    console.error('Error ejecutando Auto-Backup .SQL en GitHub:', err.message);
+    console.error('Error ejecutando Auto-Backup .SQL en Google Drive:', err.message);
     logAudit({
       usuario: generadoPor,
-      rol: 'Sistema GitHub Cloud',
+      rol: 'Sistema Google Drive',
       modulo: 'BACKUP_SQL',
-      accion: 'BACKUP_SQL_GITHUB_ERROR',
+      accion: 'BACKUP_SQL_DRIVE_ERROR',
       severidad: 'ADVERTENCIA',
-      detalle: `No se pudo subir el respaldo .SQL a GitHub: ${err.message}`
+      detalle: `No se pudo subir el respaldo .SQL a Google Drive: ${err.message}`
     });
     return { ok: false, error: err.message };
   }
@@ -2884,12 +2887,22 @@ app.post('/api/bitacora/evento', (req, res) => {
 });
 
 // =========================================================
-// MÓDULO DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GITHUB REST API)
+// MÓDULO DE AUTO-BACKUP .SQL EXCLUSIVO EN GOOGLE DRIVE (APPS SCRIPT)
 // =========================================================
+app.get('/api/backups/drive-script', (req, res) => {
+  try {
+    const scriptPath = path.join(__dirname, 'scripts', 'google_drive_backup_script.gs');
+    const code = fs.readFileSync(scriptPath, 'utf8');
+    res.json({ success: true, code });
+  } catch (err) {
+    res.status(500).json({ error: 'No se encontró la plantilla del script de Google Drive.' });
+  }
+});
+
 app.get('/api/backups', async (req, res) => {
   const db = readDB();
   const config = getBackupConfig(db);
-  const cloud = await sqlBackupService.getCloudStorageStatus();
+  const cloud = await sqlBackupService.getCloudStorageStatus(db);
 
   if (!cloud.conectado) {
     return res.json({
@@ -2901,12 +2914,16 @@ app.get('/api/backups', async (req, res) => {
   }
 
   try {
-    const archivos = await sqlBackupService.listSqlBackups();
+    const listed = await sqlBackupService.listSqlBackups(db);
+    if (listed.folderUrl && (!db.backupConfig || db.backupConfig.driveFolderUrl !== listed.folderUrl)) {
+      db.backupConfig = { ...config, driveFolderUrl: listed.folderUrl, driveFolderName: cloud.folderName };
+      writeDB(db);
+    }
     res.json({
-      cloud,
-      config,
-      totalBackups: archivos.length,
-      archivos
+      cloud: { ...cloud, folderUrl: listed.folderUrl || cloud.folderUrl },
+      config: getBackupConfig(db),
+      totalBackups: listed.archivos.length,
+      archivos: listed.archivos
     });
   } catch (err) {
     res.status(500).json({
@@ -2923,39 +2940,58 @@ app.post('/api/backups/ejecutar', async (req, res) => {
   const resBackup = await ejecutarAutoBackupProgramado('MANUAL', actor);
   if (!resBackup || !resBackup.ok) {
     return res.status(503).json({
-      error: (resBackup && resBackup.error) || 'No se pudo subir el respaldo .SQL a GitHub.'
+      error: (resBackup && resBackup.error) || 'No se pudo subir el respaldo .SQL a Google Drive.'
     });
   }
-  const archivos = await sqlBackupService.listSqlBackups().catch(() => []);
+  const db = readDB();
+  const listed = await sqlBackupService.listSqlBackups(db).catch(() => ({ archivos: [] }));
   res.json({
     success: true,
-    mensaje: `Respaldo SQL guardado en GitHub (${resBackup.backup.repo}): ${resBackup.backup.filename} (${resBackup.backup.sizeKB} KB)`,
+    mensaje: `Respaldo SQL guardado en Google Drive: ${resBackup.backup.filename} (${resBackup.backup.sizeKB} KB)`,
     backup: resBackup.backup,
-    archivos
+    archivos: listed.archivos
   });
 });
 
-app.post('/api/backups/config', (req, res) => {
-  const { habilitado, intervaloMinutos, retencionMaxima } = req.body || {};
+app.post('/api/backups/config', async (req, res) => {
+  const { habilitado, intervaloMinutos, retencionMaxima, driveWebhookUrl } = req.body || {};
   const db = readDB();
   const actual = getBackupConfig(db);
 
+  let nuevaUrl = actual.driveWebhookUrl;
+  if (typeof driveWebhookUrl === 'string') {
+    const cleanUrl = driveWebhookUrl.trim();
+    if (cleanUrl && !/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec/i.test(cleanUrl)) {
+      return res.status(400).json({
+        error: 'La URL debe ser la dirección de Aplicación Web de Google Apps Script (empieza por https://script.google.com/macros/s/... y termina en /exec).'
+      });
+    }
+    nuevaUrl = cleanUrl;
+  }
+
   const nuevaCfg = {
     ...actual,
+    driveWebhookUrl: nuevaUrl,
     habilitado: typeof habilitado === 'boolean' ? habilitado : actual.habilitado,
     intervaloMinutos: intervaloMinutos ? Math.max(1, Math.min(1440, parseInt(intervaloMinutos))) : actual.intervaloMinutos,
     retencionMaxima: retencionMaxima ? Math.max(3, Math.min(100, parseInt(retencionMaxima))) : actual.retencionMaxima
   };
 
   db.backupConfig = nuevaCfg;
+  const cloud = await sqlBackupService.getCloudStorageStatus(db);
+  if (cloud.conectado && cloud.folderUrl) {
+    db.backupConfig.driveFolderUrl = cloud.folderUrl;
+    db.backupConfig.driveFolderName = cloud.folderName;
+  }
+
   logAudit({
     db,
     req,
     modulo: 'BACKUP_SQL',
     accion: 'BACKUP_CONFIG_ACTUALIZADA',
-    severidad: 'INFO',
-    detalle: `Auto-Backup .SQL (Solo Nube GitHub) ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Frecuencia: cada ${nuevaCfg.intervaloMinutos} min • Retención máx: ${nuevaCfg.retencionMaxima} archivos.`,
-    metadatos: nuevaCfg
+    severidad: cloud.conectado ? 'EXITO' : 'INFO',
+    detalle: `Auto-Backup .SQL (Google Drive) ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Cada ${nuevaCfg.intervaloMinutos} min • Retención: ${nuevaCfg.retencionMaxima} • Drive: ${cloud.conectado ? 'Conectado' : 'Sin vincular'}.`,
+    metadatos: { habilitado: nuevaCfg.habilitado, intervaloMinutos: nuevaCfg.intervaloMinutos, conectado: cloud.conectado }
   });
   writeDB(db);
 
@@ -2963,16 +2999,20 @@ app.post('/api/backups/config', (req, res) => {
   const dbRefrescada = readDB();
   res.json({
     success: true,
+    cloud,
     config: getBackupConfig(dbRefrescada),
-    mensaje: 'Configuración de Auto-Backup .SQL en GitHub actualizada y reprogramada.'
+    mensaje: cloud.conectado
+      ? `¡Conectado con éxito a Google Drive! Carpeta: ${cloud.folderName}.`
+      : 'Configuración guardada. Verifique la URL de Google Apps Script para completar la conexión.'
   });
 });
 
 app.get('/api/backups/descargar/:filename', async (req, res) => {
   try {
-    const fileData = await sqlBackupService.readSqlBackupContent(req.params.filename);
+    const db = readDB();
+    const fileData = await sqlBackupService.readSqlBackupContent(db, req.params.filename);
     if (!fileData) {
-      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en GitHub.' });
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Drive.' });
     }
 
     logAudit({
@@ -2980,8 +3020,8 @@ app.get('/api/backups/descargar/:filename', async (req, res) => {
       modulo: 'BACKUP_SQL',
       accion: 'BACKUP_SQL_DESCARGADO',
       severidad: 'INFO',
-      detalle: `Descarga desde GitHub del respaldo SQL: ${fileData.safeName}.`,
-      metadatos: { filename: fileData.safeName, githubUrl: fileData.githubUrl }
+      detalle: `Descarga desde Google Drive del respaldo SQL: ${fileData.safeName}.`,
+      metadatos: { filename: fileData.safeName, driveUrl: fileData.driveUrl }
     });
 
     res.setHeader('Content-Type', 'application/sql; charset=utf-8');
@@ -2994,14 +3034,15 @@ app.get('/api/backups/descargar/:filename', async (req, res) => {
 
 app.get('/api/backups/preview/:filename', async (req, res) => {
   try {
-    const fileData = await sqlBackupService.readSqlBackupContent(req.params.filename);
+    const db = readDB();
+    const fileData = await sqlBackupService.readSqlBackupContent(db, req.params.filename);
     if (!fileData) {
-      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en GitHub.' });
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Drive.' });
     }
     const lineas = fileData.content.split('\n');
     res.json({
       filename: fileData.safeName,
-      githubUrl: fileData.githubUrl,
+      driveUrl: fileData.driveUrl,
       totalLineas: lineas.length,
       preview: lineas.slice(0, 220).join('\n'),
       truncado: lineas.length > 220
@@ -3013,20 +3054,21 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
 
 app.delete('/api/backups/:filename', async (req, res) => {
   try {
-    const deletedName = await sqlBackupService.deleteSqlBackup(req.params.filename);
+    const db = readDB();
+    const deletedName = await sqlBackupService.deleteSqlBackup(db, req.params.filename);
     if (!deletedName) {
-      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en GitHub.' });
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Drive.' });
     }
     logAudit({
       req,
       modulo: 'BACKUP_SQL',
       accion: 'BACKUP_SQL_ELIMINADO',
       severidad: 'ADVERTENCIA',
-      detalle: `Respaldo SQL eliminado del repositorio de GitHub: ${deletedName}.`,
+      detalle: `Respaldo SQL enviado a papelera de Google Drive: ${deletedName}.`,
       metadatos: { filename: deletedName }
     });
-    const archivos = await sqlBackupService.listSqlBackups().catch(() => []);
-    res.json({ success: true, archivos });
+    const listed = await sqlBackupService.listSqlBackups(db).catch(() => ({ archivos: [] }));
+    res.json({ success: true, archivos: listed.archivos });
   } catch (err) {
     res.status(503).json({ error: err.message });
   }
@@ -3198,10 +3240,10 @@ io.on('connection', (socket) => {
 // Iniciar servidor escuchando en todas las interfaces de red (0.0.0.0)
 server.listen(PORT, '0.0.0.0', async () => {
   const netInfo = getNetworkInfo();
-  const cloudCfg = sqlBackupService.getCloudConfig();
-
-  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado en GitHub (Solo Nube)
   const dbInit = readDB();
+  const cloudCfg = sqlBackupService.getCloudConfig(dbInit);
+
+  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado en Google Drive (Solo Nube)
   logAudit({
     db: dbInit,
     usuario: 'Sistema',
@@ -3209,19 +3251,19 @@ server.listen(PORT, '0.0.0.0', async () => {
     modulo: 'SISTEMA',
     accion: 'SERVIDOR_INICIADO',
     severidad: 'INFO',
-    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL en GitHub: ${cloudCfg.configured ? `${cloudCfg.repo}/${cloudCfg.folderPath}` : 'pendiente configurar GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO'}).`
+    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL en Google Drive: ${cloudCfg.configured ? cloudCfg.folderName : 'pendiente vincular URL en Gerencia'}).`
   });
   writeDB(dbInit);
 
   reprogramarAutoBackup();
   if (cloudCfg.configured) {
     try {
-      const existentes = await sqlBackupService.listSqlBackups();
-      if (existentes.length === 0) {
+      const listed = await sqlBackupService.listSqlBackups(dbInit);
+      if (listed.archivos.length === 0) {
         await ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial del Servidor');
       }
     } catch (e) {
-      console.warn('⚠️ Aviso Auto-Backup GitHub al iniciar:', e.message);
+      console.warn('⚠️ Aviso Auto-Backup Google Drive al iniciar:', e.message);
     }
   }
 
@@ -3234,7 +3276,7 @@ server.listen(PORT, '0.0.0.0', async () => {
   console.log(`🍳 PGM_COCINA (KDS):       http://${netInfo.primaryIP}:${PORT}/cocina.html`);
   console.log(`💼 PGM_ADMIN (Gerencia):   http://${netInfo.primaryIP}:${PORT}/admin.html`);
   console.log(`🔐 Seguridad:              2FA Google Authenticator + Bitácora SHA-256`);
-  console.log(`☁️  Auto-Backup .SQL:      ${cloudCfg.configured ? `GitHub (${cloudCfg.repo} • rama ${cloudCfg.branch} / ${cloudCfg.folderPath})` : 'Pendiente configurar GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO'}`);
+  console.log(`☁️  Auto-Backup .SQL:      ${cloudCfg.configured ? `Google Drive (${cloudCfg.folderName})` : 'Pendiente pegar URL de Apps Script en Gerencia'}`);
   if (netInfo.allIPs.length > 1) {
     console.log(`🌐 Interfaces de red:     ${netInfo.allIPs.map(i => `${i.name}: ${i.ip}`).join(' | ')}`);
   }

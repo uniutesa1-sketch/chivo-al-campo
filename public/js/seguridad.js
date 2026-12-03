@@ -545,10 +545,12 @@ async function cargarBackupsSQL() {
     const cfg = data.config || {};
     const cloud = data.cloud || {};
 
+    const inpUrl = document.getElementById('backupDriveWebhookUrl');
     const selEstado = document.getElementById('backupConfigEstado');
     const selInt = document.getElementById('backupConfigIntervalo');
     const inpRet = document.getElementById('backupConfigRetencion');
 
+    if (inpUrl && cfg.driveWebhookUrl) inpUrl.value = cfg.driveWebhookUrl;
     if (selEstado) selEstado.value = String(cfg.habilitado !== false);
     if (selInt) {
       const val = String(cfg.intervaloMinutos || 30);
@@ -570,18 +572,18 @@ async function cargarBackupsSQL() {
       : (cfg.habilitado ? 'Programado' : 'Pausado');
 
     if (elUri) {
-      elUri.innerHTML = cloud.repo
-        ? `<a href="${cloud.repoUrl}" target="_blank" style="color:#38bdf8; text-decoration:underline;">github.com/${cloud.repo}/${cloud.folderPath} (${cloud.branch})</a>`
-        : 'github.com/(defina GITHUB_BACKUP_REPO en Cloud Run)';
+      elUri.innerHTML = cloud.folderUrl
+        ? `<a href="${cloud.folderUrl}" target="_blank" style="color:#38bdf8; text-decoration:underline; font-weight:700;"><i class="fa-solid fa-folder-open"></i> ${cloud.folderName || 'Backups_SQL_Chivo_al_Campo'} (Abrir en Google Drive)</a>`
+        : `<code>${cloud.folderName || 'Backups_SQL_Chivo_al_Campo'}</code> (sin conectar)`;
     }
 
     if (badgeGCS) {
       if (cloud.conectado) {
         badgeGCS.className = 'badge badge-green';
-        badgeGCS.innerHTML = `<i class="fa-brands fa-github"></i> GitHub Conectado: ${cloud.repo}`;
+        badgeGCS.innerHTML = `<i class="fa-brands fa-google-drive"></i> Google Drive Conectado`;
       } else {
         badgeGCS.className = 'badge badge-gold';
-        badgeGCS.innerHTML = '<i class="fa-brands fa-github"></i> GitHub Pendiente de Configurar';
+        badgeGCS.innerHTML = '<i class="fa-brands fa-google-drive"></i> Google Drive Pendiente';
       }
     }
 
@@ -589,9 +591,9 @@ async function cargarBackupsSQL() {
       if (!cloud.conectado) {
         alertaGCS.style.display = 'block';
         alertaGCS.innerHTML = `
-          <strong><i class="fa-brands fa-github"></i> Almacenamiento Solo Nube en GitHub:</strong><br>
-          ${cloud.error || 'Defina las variables de entorno <code>GITHUB_BACKUP_TOKEN</code> y <code>GITHUB_BACKUP_REPO</code> en Google Cloud Run o .env.'}<br>
-          <span style="color:#cbd5e1;">Este módulo no guarda copias en el disco local. Cree un repositorio dedicado (ej: <code>uniutesa1-sketch/chivo-al-campo-backups</code>), genere un Personal Access Token con permiso <code>Contents: Read and write</code> y agréguelo en Cloud Run.</span>
+          <strong><i class="fa-brands fa-google-drive"></i> Almacenamiento Solo Nube en tu Google Drive:</strong><br>
+          ${cloud.error || 'Pega la URL de Google Apps Script (/exec) en el campo inferior y presiona "Conectar y Guardar".'}<br>
+          <span style="color:#cbd5e1;">Pulsa el botón azul <strong>"Ver Script de Google Drive"</strong> arriba para copiar el script listo y conectarlo en 1 minuto.</span>
         `;
       } else {
         alertaGCS.style.display = 'none';
@@ -610,25 +612,25 @@ function renderizarTablaBackupsSQL(archivos, cloud = {}) {
 
   if (!archivos.length) {
     const msg = cloud.conectado
-      ? 'El repositorio en GitHub aún no tiene archivos .SQL en esta carpeta. Pulse "Subir Backup .SQL a GitHub".'
-      : 'Configure las variables GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO en Cloud Run para comenzar a alojar sus respaldos .SQL en GitHub.';
+      ? 'Tu carpeta en Google Drive aún no tiene respaldos .SQL. Pulse "Subir Backup .SQL a Drive".'
+      : 'Conecta tu Google Drive pegando la URL de Google Apps Script (/exec) para empezar a guardar respaldos .SQL en la nube.';
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 2rem; color: var(--text-muted);">${msg}</td></tr>`;
     return;
   }
 
   tbody.innerHTML = archivos.map(a => {
     const fechaFmt = new Date(a.fecha).toLocaleString('es-DO');
-    let tipoBadge = '<span class="badge badge-green">AUTOMÁTICO (GITHUB)</span>';
-    if (a.tipo === 'MANUAL') tipoBadge = '<span class="badge badge-gold">MANUAL (GITHUB)</span>';
-    else if (a.tipo === 'PRE-PURGA') tipoBadge = '<span class="badge badge-red">PRE-PURGA (GITHUB)</span>';
+    let tipoBadge = '<span class="badge badge-green">AUTOMÁTICO (DRIVE)</span>';
+    if (a.tipo === 'MANUAL') tipoBadge = '<span class="badge badge-gold">MANUAL (DRIVE)</span>';
+    else if (a.tipo === 'PRE-PURGA') tipoBadge = '<span class="badge badge-red">PRE-PURGA (DRIVE)</span>';
 
     return `
       <tr>
         <td>
           <div style="font-family: monospace; font-weight: 700; color: #34d399;">
-            <i class="fa-brands fa-github" style="margin-right: 0.4rem;"></i>${a.filename}
+            <i class="fa-brands fa-google-drive" style="margin-right: 0.4rem;"></i>${a.filename}
           </div>
-          ${a.githubUrl ? `<a href="${a.githubUrl}" target="_blank" style="font-size: 0.72rem; color: #38bdf8; text-decoration: none;"><i class="fa-solid fa-arrow-up-right-from-square"></i> Abrir en GitHub</a>` : ''}
+          ${a.driveUrl ? `<a href="${a.driveUrl}" target="_blank" style="font-size: 0.72rem; color: #38bdf8; text-decoration: none;"><i class="fa-solid fa-arrow-up-right-from-square"></i> Abrir en Google Drive</a>` : ''}
         </td>
         <td>${tipoBadge}</td>
         <td style="color: var(--text-secondary); font-size: 0.82rem;">${fechaFmt}</td>
@@ -652,6 +654,30 @@ function renderizarTablaBackupsSQL(archivos, cloud = {}) {
   }).join('');
 }
 
+async function abrirModalScriptDrive() {
+  document.getElementById('modalScriptDrive').classList.add('active');
+  const pre = document.getElementById('codeScriptDrive');
+  try {
+    const res = await fetch('/api/backups/drive-script');
+    const data = await res.json();
+    if (pre) pre.textContent = data.code || 'No se pudo cargar el script.';
+  } catch (err) {
+    if (pre) pre.textContent = 'Error cargando el script de Google Drive.';
+  }
+}
+
+function cerrarModalScriptDrive() {
+  document.getElementById('modalScriptDrive').classList.remove('active');
+}
+
+function copiarScriptDrive() {
+  const code = document.getElementById('codeScriptDrive')?.textContent || '';
+  if (navigator.clipboard && code) {
+    navigator.clipboard.writeText(code);
+    alert('¡Código copiado! Ahora pégalo en script.google.com y dale a Implementar -> Aplicación web.');
+  }
+}
+
 async function ejecutarBackupSQLManual() {
   const btn = document.getElementById('btnEjecutarBackupAhora');
   try {
@@ -673,6 +699,7 @@ async function ejecutarBackupSQLManual() {
 }
 
 async function guardarConfigBackupSQL() {
+  const driveWebhookUrl = (document.getElementById('backupDriveWebhookUrl')?.value || '').trim();
   const habilitado = document.getElementById('backupConfigEstado').value === 'true';
   const intervaloMinutos = parseInt(document.getElementById('backupConfigIntervalo').value) || 30;
   const retencionMaxima = parseInt(document.getElementById('backupConfigRetencion').value) || 20;
@@ -681,13 +708,15 @@ async function guardarConfigBackupSQL() {
     const res = await fetch('/api/backups/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ habilitado, intervaloMinutos, retencionMaxima })
+      body: JSON.stringify({ driveWebhookUrl, habilitado, intervaloMinutos, retencionMaxima })
     });
     const data = await res.json();
     if (data.success) {
       if (window.AudioEngine) window.AudioEngine.playSuccessChime();
       await cargarBackupsSQL();
       alert(data.mensaje);
+    } else {
+      alert(data.error || 'No se pudo guardar la configuración.');
     }
   } catch (err) {
     console.error('Error guardando configuración de backup:', err);

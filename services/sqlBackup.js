@@ -1,49 +1,33 @@
 // ============================================================================
-// MOTOR DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GITHUB REST API)
+// MOTOR DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GOOGLE DRIVE VÍA APPS SCRIPT)
 // Genera dumps relacionales .SQL en memoria (DDL + DML + SHA-256) y los aloja
-// únicamente en un repositorio de GitHub vía API (sin escritura en disco local).
+// directamente en una carpeta de Google Drive (cero escritura en disco local).
 // ============================================================================
 
 const crypto = require('crypto');
 const path = require('path');
 
-const GITHUB_API_BASE = 'https://api.github.com';
-
-function getCloudConfig() {
-  const token = (process.env.GITHUB_BACKUP_TOKEN || '').trim();
-  const repo = (process.env.GITHUB_BACKUP_REPO || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-  const branch = (process.env.GITHUB_BACKUP_BRANCH || 'main').trim() || 'main';
-  const rawPath = (process.env.GITHUB_BACKUP_PATH || 'backups-sql').trim().replace(/^\/+|\/+$/g, '');
-  const folderPath = rawPath || 'backups-sql';
-
-  const repoValido = /^[^/]+\/[^/]+$/.test(repo);
+function getCloudConfig(db = null) {
+  const fromDb = db && db.backupConfig && db.backupConfig.driveWebhookUrl
+    ? String(db.backupConfig.driveWebhookUrl).trim()
+    : '';
+  const fromEnv = (process.env.GDRIVE_WEBHOOK_URL || '').trim();
+  const webhookUrl = fromDb || fromEnv;
+  const urlValida = /^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec/i.test(webhookUrl);
 
   return {
-    configured: Boolean(token && repoValido),
-    hasToken: Boolean(token),
-    repo,
-    branch,
-    folderPath,
-    provider: 'GitHub Cloud (Solo Nube)',
-    repoUrl: repoValido ? `https://github.com/${repo}/tree/${branch}/${folderPath}` : null
+    configured: Boolean(urlValida),
+    webhookUrl: urlValida ? webhookUrl : '',
+    folderName: (db && db.backupConfig && db.backupConfig.driveFolderName) || 'Backups_SQL_Chivo_al_Campo',
+    folderUrl: (db && db.backupConfig && db.backupConfig.driveFolderUrl) || null,
+    provider: 'Google Drive (Solo Nube)'
   };
 }
 
-function getGithubHeaders(accept = 'application/vnd.github+json') {
-  const token = (process.env.GITHUB_BACKUP_TOKEN || '').trim();
-  return {
-    'Authorization': `Bearer ${token}`,
-    'Accept': accept,
-    'Content-Type': 'application/json',
-    'User-Agent': 'Chivo-Al-Campo-AutoBackup/2.4',
-    'X-GitHub-Api-Version': '2022-11-28'
-  };
-}
-
-function assertConfigured() {
-  const cfg = getCloudConfig();
+function assertConfigured(db) {
+  const cfg = getCloudConfig(db);
   if (!cfg.configured) {
-    throw new Error('GitHub Backup no está configurado. Defina GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO (ej: usuario/chivo-al-campo-backups) en Cloud Run o .env.');
+    throw new Error('Google Drive no está vinculado aún. Pegue la URL de Google Apps Script (/exec) en la pestaña Auto-Backup .SQL y guarde.');
   }
   return cfg;
 }
@@ -70,21 +54,21 @@ function sqlVal(val) {
 /**
  * Construye el contenido íntegro de un archivo .SQL (DDL + DML + transacción) en memoria
  */
-function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup GitHub Scheduler' } = {}) {
+function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Google Drive' } = {}) {
   const now = new Date();
   const isoNow = now.toISOString();
   const rest = db.restaurante || {};
-  const cloudCfg = getCloudConfig();
+  const cloudCfg = getCloudConfig(db);
   const lines = [];
 
   lines.push('-- ============================================================================');
-  lines.push('-- RESPALDO OFICIAL EN LA NUBE (.SQL) - RESTAURANTE CHIVO AL CAMPO SRL');
+  lines.push('-- RESPALDO OFICIAL EN GOOGLE DRIVE (.SQL) - RESTAURANTE CHIVO AL CAMPO SRL');
   lines.push('-- Universidad Tecnológica de Santiago (UTESA) - Proyecto Integrador');
   lines.push('-- ============================================================================');
   lines.push(`-- Empresa:          ${rest.nombre || 'Restaurante Chivo al Campo SRL'}`);
   lines.push(`-- RNC DGII:         ${rest.rnc || '132-90740-1'}`);
   lines.push(`-- Fecha Generación: ${isoNow}`);
-  lines.push(`-- Destino GitHub:   ${cloudCfg.repo || 'SIN_CONFIGURAR'} (rama: ${cloudCfg.branch} / ${cloudCfg.folderPath})`);
+  lines.push(`-- Destino Nube:     Google Drive / ${cloudCfg.folderName}`);
   lines.push(`-- Tipo de Respaldo: ${tipo}`);
   lines.push(`-- Generado Por:     ${generadoPor}`);
   lines.push('-- Estándar SQL:     ANSI SQL / MySQL 8.0+ / MariaDB / PostgreSQL compatible');
@@ -372,7 +356,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup GitH
 
   const bodySql = lines.join('\n') + '\n';
   const sha256 = crypto.createHash('sha256').update(bodySql, 'utf8').digest('hex').toUpperCase();
-  const finalSql = `${bodySql}-- SHA-256 INTEGRIDAD DEL ARCHIVO: ${sha256}\n-- FIN DEL RESPALDO SQL EN GITHUB\n`;
+  const finalSql = `${bodySql}-- SHA-256 INTEGRIDAD DEL ARCHIVO: ${sha256}\n-- FIN DEL RESPALDO SQL EN GOOGLE DRIVE\n`;
 
   const totalRegistros =
     1 + 1 + usuarios.length + mesas.length + platos.length + pedidos.length +
@@ -395,68 +379,68 @@ function sanitizeFilename(filename) {
   return safeName;
 }
 
-function parseFechaFromFilename(filename) {
-  const m = String(filename).match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
-  if (!m) return new Date().toISOString();
-  return new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`).toISOString();
+async function callDriveGet(webhookUrl, queryObj) {
+  const qs = new URLSearchParams(queryObj).toString();
+  const sep = webhookUrl.includes('?') ? '&' : '?';
+  const res = await fetch(`${webhookUrl}${sep}${qs}`, {
+    method: 'GET',
+    redirect: 'follow'
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Google Apps Script devolvió una respuesta no JSON. Verifique que la implementación tenga acceso "Cualquier persona".');
+  }
+}
+
+async function callDrivePost(webhookUrl, payload) {
+  const res = await fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+    redirect: 'follow'
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Google Apps Script rechazó el envío. Verifique que implementó como "Aplicación web" con acceso "Cualquier persona".');
+  }
 }
 
 /**
- * Sube un respaldo .SQL directamente desde memoria a GitHub vía REST API (CERO archivos locales)
+ * Sube un respaldo .SQL directamente desde memoria a Google Drive (CERO archivos locales)
  */
-async function executeSqlBackup(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup GitHub Scheduler', retencionMaxima = 20 } = {}) {
-  const cfg = assertConfigured();
+async function executeSqlBackup(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Google Drive', retencionMaxima = 20 } = {}) {
+  const cfg = assertConfigured(db);
 
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
   const tag = tipo === 'MANUAL' ? 'manual' : (tipo === 'PRE-PURGA' ? 'prepurga' : 'auto');
   const filename = `chivo_al_campo_${tag}_${stamp}.sql`;
-  const remotePath = `${cfg.folderPath}/${filename}`;
 
   const { sql, sha256, totalTablas, totalRegistros } = buildSqlDump(db, { tipo, generadoPor });
-  const sqlBuffer = Buffer.from(sql, 'utf8');
-  const contentBase64 = sqlBuffer.toString('base64');
-
-  const url = `${GITHUB_API_BASE}/repos/${cfg.repo}/contents/${remotePath}`;
-  const res = await fetch(url, {
-    method: 'PUT',
-    headers: getGithubHeaders(),
-    body: JSON.stringify({
-      message: `backup(sql): respaldo ${tipo} ${stamp} (${totalTablas} tablas, ${totalRegistros} registros • SHA256:${sha256.slice(0, 12)})`,
-      content: contentBase64,
-      branch: cfg.branch
-    })
+  const data = await callDrivePost(cfg.webhookUrl, {
+    action: 'upload',
+    filename,
+    content: sql,
+    retencionMaxima: Math.max(3, parseInt(retencionMaxima) || 20)
   });
 
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`GitHub API (${res.status}): ${payload.message || 'No se pudo guardar el archivo .SQL en GitHub.'}`);
+  if (!data || !data.ok) {
+    throw new Error((data && data.error) || 'No se pudo guardar el archivo .SQL en Google Drive.');
   }
 
-  const githubUrl = (payload.content && payload.content.html_url) || `https://github.com/${cfg.repo}/blob/${cfg.branch}/${remotePath}`;
-
-  // Política de retención en GitHub: eliminar los .sql más antiguos si superan retencionMaxima
-  const maxKeep = Math.max(3, parseInt(retencionMaxima) || 20);
-  try {
-    const allFiles = await listSqlBackups();
-    if (allFiles.length > maxKeep) {
-      const toDelete = allFiles.slice(maxKeep);
-      for (const old of toDelete) {
-        await deleteSqlBackup(old.filename, old.sha).catch(() => {});
-      }
-    }
-  } catch (e) {
-    // No bloquear el éxito del backup si la limpieza de retención falla
-  }
-
+  const sizeBytes = Buffer.byteLength(sql, 'utf8');
   return {
     filename,
-    githubUrl,
-    repo: cfg.repo,
-    branch: cfg.branch,
-    sizeBytes: sqlBuffer.length,
-    sizeKB: Math.round((sqlBuffer.length / 1024) * 100) / 100,
+    fileId: data.fileId,
+    driveUrl: data.driveUrl,
+    folderUrl: data.folderUrl,
+    sizeBytes,
+    sizeKB: Math.round((sizeBytes / 1024) * 100) / 100,
     fecha: now.toISOString(),
     tipo,
     generadoPor,
@@ -467,157 +451,85 @@ async function executeSqlBackup(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-B
 }
 
 /**
- * Lista todos los archivos .SQL almacenados en la carpeta de respaldos de GitHub
+ * Lista todos los archivos .SQL alojados en la carpeta de Google Drive
  */
-async function listSqlBackups() {
-  const cfg = assertConfigured();
-  const url = `${GITHUB_API_BASE}/repos/${cfg.repo}/contents/${cfg.folderPath}?ref=${encodeURIComponent(cfg.branch)}`;
-  const res = await fetch(url, { headers: getGithubHeaders() });
-
-  if (res.status === 404) {
-    // La carpeta aún no se ha creado en el repositorio
-    return [];
+async function listSqlBackups(db) {
+  const cfg = assertConfigured(db);
+  const data = await callDriveGet(cfg.webhookUrl, { action: 'list' });
+  if (!data || !data.ok) {
+    throw new Error((data && data.error) || 'Error listando archivos .SQL desde Google Drive.');
   }
-
-  const data = await res.json().catch(() => ([]));
-  if (!res.ok) {
-    throw new Error(`GitHub API (${res.status}): ${data.message || 'Error listando respaldos en GitHub.'}`);
-  }
-
-  if (!Array.isArray(data)) return [];
-
-  return data
-    .filter(item => item.type === 'file' && item.name.endsWith('.sql'))
-    .map(item => {
-      let tipo = 'AUTOMATICO';
-      if (item.name.includes('_manual_')) tipo = 'MANUAL';
-      else if (item.name.includes('_prepurga_')) tipo = 'PRE-PURGA';
-      const sizeBytes = Number(item.size || 0);
-      return {
-        filename: item.name,
-        sha: item.sha,
-        githubUrl: item.html_url,
-        tipo,
-        sizeBytes,
-        sizeKB: Math.round((sizeBytes / 1024) * 100) / 100,
-        fecha: parseFechaFromFilename(item.name)
-      };
-    })
-    .sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
-}
-
-/**
- * Descarga el contenido íntegro de un archivo .SQL directamente desde GitHub
- */
-async function readSqlBackupContent(filename) {
-  const safeName = sanitizeFilename(filename);
-  if (!safeName) return null;
-
-  const cfg = assertConfigured();
-  const remotePath = `${cfg.folderPath}/${safeName}`;
-  const url = `${GITHUB_API_BASE}/repos/${cfg.repo}/contents/${remotePath}?ref=${encodeURIComponent(cfg.branch)}`;
-
-  const res = await fetch(url, { headers: getGithubHeaders('application/vnd.github.raw+json') });
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`GitHub API (${res.status}): No se pudo leer el archivo .SQL. ${errText.slice(0, 120)}`);
-  }
-
-  const content = await res.text();
   return {
-    safeName,
-    githubUrl: `https://github.com/${cfg.repo}/blob/${cfg.branch}/${remotePath}`,
-    content
+    folderUrl: data.folderUrl || cfg.folderUrl,
+    archivos: Array.isArray(data.archivos) ? data.archivos : []
   };
 }
 
 /**
- * Elimina un archivo .SQL directamente del repositorio en GitHub
+ * Descarga el contenido íntegro de un archivo .SQL directamente desde Google Drive
  */
-async function deleteSqlBackup(filename, knownSha = null) {
+async function readSqlBackupContent(db, filename) {
+  const safeName = sanitizeFilename(filename);
+  if (!safeName) return null;
+
+  const cfg = assertConfigured(db);
+  const data = await callDriveGet(cfg.webhookUrl, { action: 'read', filename: safeName });
+  if (!data || !data.ok) return null;
+
+  return {
+    safeName: data.filename || safeName,
+    driveUrl: data.driveUrl || null,
+    content: data.content || ''
+  };
+}
+
+/**
+ * Envía un respaldo .SQL a la papelera de Google Drive
+ */
+async function deleteSqlBackup(db, filename) {
   const safeName = sanitizeFilename(filename);
   if (!safeName) return false;
 
-  const cfg = assertConfigured();
-  const remotePath = `${cfg.folderPath}/${safeName}`;
-  let sha = knownSha;
-
-  if (!sha) {
-    const metaRes = await fetch(`${GITHUB_API_BASE}/repos/${cfg.repo}/contents/${remotePath}?ref=${encodeURIComponent(cfg.branch)}`, {
-      headers: getGithubHeaders()
-    });
-    if (metaRes.status === 404) return false;
-    const meta = await metaRes.json().catch(() => ({}));
-    sha = meta.sha;
-  }
-
-  if (!sha) return false;
-
-  const delRes = await fetch(`${GITHUB_API_BASE}/repos/${cfg.repo}/contents/${remotePath}`, {
-    method: 'DELETE',
-    headers: getGithubHeaders(),
-    body: JSON.stringify({
-      message: `backup(sql): eliminación de respaldo ${safeName}`,
-      sha,
-      branch: cfg.branch
-    })
-  });
-
-  if (!delRes.ok) {
-    const errData = await delRes.json().catch(() => ({}));
-    throw new Error(`GitHub API (${delRes.status}): ${errData.message || 'No se pudo eliminar el respaldo.'}`);
-  }
-
+  const cfg = assertConfigured(db);
+  const data = await callDrivePost(cfg.webhookUrl, { action: 'delete', filename: safeName });
+  if (!data || !data.ok) return false;
   return safeName;
 }
 
 /**
- * Verifica la configuración y conectividad real con el repositorio de GitHub
+ * Verifica conectividad real con el Google Apps Script de Google Drive
  */
-async function getCloudStorageStatus() {
-  const cfg = getCloudConfig();
+async function getCloudStorageStatus(db) {
+  const cfg = getCloudConfig(db);
   if (!cfg.configured) {
     return {
       ...cfg,
       conectado: false,
-      error: 'Falta definir GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO (ej: uniutesa1-sketch/chivo-al-campo-backups) en Google Cloud Run o .env.'
+      error: 'Aún no has pegado la URL de tu Google Apps Script (/exec). Haz clic en "Ver Script de Google Drive" para copiarlo y conectarlo en 1 minuto.'
     };
   }
 
   try {
-    const res = await fetch(`${GITHUB_API_BASE}/repos/${cfg.repo}`, {
-      headers: getGithubHeaders()
-    });
-    const data = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
+    const ping = await callDriveGet(cfg.webhookUrl, { action: 'ping' });
+    if (!ping || !ping.ok) {
       return {
         ...cfg,
         conectado: false,
-        error: `No se pudo acceder a github.com/${cfg.repo} (HTTP ${res.status}: ${data.message || 'verifique token y permisos'}).`
+        error: (ping && ping.error) || 'Google Drive respondió con error. Verifique permisos del Apps Script.'
       };
     }
-
-    if (data.permissions && data.permissions.push === false) {
-      return {
-        ...cfg,
-        conectado: false,
-        error: `El token de GitHub no tiene permiso de escritura (Contents: Read and write) sobre ${cfg.repo}.`
-      };
-    }
-
     return {
       ...cfg,
       conectado: true,
-      privado: Boolean(data.private),
+      folderName: ping.folderName || cfg.folderName,
+      folderUrl: ping.folderUrl || cfg.folderUrl,
       error: null
     };
   } catch (err) {
     return {
       ...cfg,
       conectado: false,
-      error: `Error de red conectando con GitHub API: ${err.message}`
+      error: `No se pudo conectar con Google Drive: ${err.message}`
     };
   }
 }

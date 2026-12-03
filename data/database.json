@@ -4554,6 +4554,20 @@
   ],
   "bitacora": [
     {
+      "id": "LOG-000013",
+      "secuencia": 13,
+      "fecha": "2026-12-03T20:32:39.256Z",
+      "usuario": "Sistema",
+      "rol": "Servidor Node.js",
+      "ip": "127.0.0.1",
+      "modulo": "SISTEMA",
+      "accion": "SERVIDOR_INICIADO",
+      "severidad": "INFO",
+      "detalle": "Servidor Chivo al Campo iniciado en puerto 3459 (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL en Google Drive: pendiente vincular URL en Gerencia).",
+      "metadatos": {},
+      "hashIntegridad": "BCAFFFAF9123F11D"
+    },
+    {
       "id": "LOG-000012",
       "secuencia": 12,
       "fecha": "2026-12-03T20:26:01.232Z",
@@ -4736,7 +4750,10 @@
     "habilitado": true,
     "intervaloMinutos": 30,
     "retencionMaxima": 20,
+    "driveWebhookUrl": "",
+    "driveFolderName": "Backups_SQL_Chivo_al_Campo",
+    "driveFolderUrl": null,
     "ultimoBackup": "2026-12-03T19:50:24.011Z",
-    "proximoBackup": "2026-12-03T20:56:01.240Z"
+    "proximoBackup": "2026-12-03T21:02:39.262Z"
   }
 }
