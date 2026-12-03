@@ -3214,7 +3214,8 @@
       "nombre": "Jeremi Santos",
       "rol": "Gerente General",
       "email": "gerencia@chivoalcampo.com.do",
-      "pin": "1234"
+      "pin": "1234",
+      "totpEnabled": false
     },
     {
       "id": 2,
@@ -4550,5 +4551,164 @@
       "ncf": "B0100000001",
       "usuario": "Facturación / Comensal"
     }
-  ]
+  ],
+  "bitacora": [
+    {
+      "id": "LOG-000010",
+      "secuencia": 10,
+      "fecha": "2026-12-03T19:50:24.017Z",
+      "usuario": "Gerencia",
+      "rol": "Gerencia",
+      "ip": "127.0.0.1",
+      "modulo": "BACKUP_SQL",
+      "accion": "BACKUP_SQL_MANUAL",
+      "severidad": "EXITO",
+      "detalle": "Respaldo SQL generado: chivo_al_campo_manual_2026-12-03_15-50-24.sql (75.23 KB, 13 tablas, 195 registros).",
+      "metadatos": {
+        "filename": "chivo_al_campo_manual_2026-12-03_15-50-24.sql",
+        "sizeKB": 75.23,
+        "sha256": "00FAA91148B139FB",
+        "tipo": "MANUAL"
+      },
+      "hashIntegridad": "1B4B505AFDEE1FAA"
+    },
+    {
+      "id": "LOG-000009",
+      "secuencia": 9,
+      "fecha": "2026-12-03T19:50:24.000Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "2FA_DESACTIVADO",
+      "severidad": "ADVERTENCIA",
+      "detalle": "La Verificación en Dos Pasos (Google Authenticator) fue DESACTIVADA para la cuenta admin.",
+      "metadatos": {},
+      "hashIntegridad": "6CDAC8E59AAD5A0D"
+    },
+    {
+      "id": "LOG-000008",
+      "secuencia": 8,
+      "fecha": "2026-12-03T19:50:23.991Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "LOGIN_2FA_EXITOSO",
+      "severidad": "EXITO",
+      "detalle": "Acceso verificado en dos pasos (Google Authenticator TOTP) para Jeremi Santos (Gerente General).",
+      "metadatos": {},
+      "hashIntegridad": "B508A5716178AFFC"
+    },
+    {
+      "id": "LOG-000007",
+      "secuencia": 7,
+      "fecha": "2026-12-03T19:50:23.980Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "2FA_VERIFICACION_FALLIDA",
+      "severidad": "CRITICO",
+      "detalle": "Código 2FA inválido ingresado para el usuario admin. Acceso bloqueado.",
+      "metadatos": {},
+      "hashIntegridad": "4D57C704C93211AE"
+    },
+    {
+      "id": "LOG-000006",
+      "secuencia": 6,
+      "fecha": "2026-12-03T19:50:23.971Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "LOGIN_2FA_REQUERIDO",
+      "severidad": "INFO",
+      "detalle": "Contraseña verificada para admin. Esperando código de 6 dígitos de Google Authenticator.",
+      "metadatos": {},
+      "hashIntegridad": "0C506847C8B17C1A"
+    },
+    {
+      "id": "LOG-000005",
+      "secuencia": 5,
+      "fecha": "2026-12-03T19:50:23.957Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "2FA_ACTIVADO",
+      "severidad": "EXITO",
+      "detalle": "Verificación en Dos Pasos (Google Authenticator) ACTIVADA oficialmente para Jeremi Santos (admin). Se emitieron 6 códigos de recuperación.",
+      "metadatos": {},
+      "hashIntegridad": "284DE9E660892839"
+    },
+    {
+      "id": "LOG-000004",
+      "secuencia": 4,
+      "fecha": "2026-12-03T19:50:23.936Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "2FA_SETUP_INICIADO",
+      "severidad": "INFO",
+      "detalle": "Se generó clave secreta TOTP y código QR para enlazar Google Authenticator en la cuenta admin.",
+      "metadatos": {},
+      "hashIntegridad": "D4F6637E10B5C83C"
+    },
+    {
+      "id": "LOG-000003",
+      "secuencia": 3,
+      "fecha": "2026-12-03T19:50:23.875Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "AUTENTICACION",
+      "accion": "LOGIN_EXITOSO",
+      "severidad": "EXITO",
+      "detalle": "Inicio de sesión exitoso (Usuario y contraseña) para Jeremi Santos (Gerente General).",
+      "metadatos": {},
+      "hashIntegridad": "F1A8E76BF76F8DB2"
+    },
+    {
+      "id": "LOG-000002",
+      "secuencia": 2,
+      "fecha": "2026-12-03T19:50:23.789Z",
+      "usuario": "Arranque Inicial del Servidor",
+      "rol": "Sistema Automático",
+      "ip": "127.0.0.1",
+      "modulo": "BACKUP_SQL",
+      "accion": "BACKUP_SQL_AUTO",
+      "severidad": "EXITO",
+      "detalle": "Respaldo SQL generado: chivo_al_campo_auto_2026-12-03_15-50-23.sql (72.14 KB, 13 tablas, 187 registros).",
+      "metadatos": {
+        "filename": "chivo_al_campo_auto_2026-12-03_15-50-23.sql",
+        "sizeKB": 72.14,
+        "sha256": "26ECD0D18C6E9F85",
+        "tipo": "AUTOMATICO"
+      },
+      "hashIntegridad": "D36D9B6D71B3FF44"
+    },
+    {
+      "id": "LOG-000001",
+      "secuencia": 1,
+      "fecha": "2026-12-03T19:50:23.779Z",
+      "usuario": "Sistema",
+      "rol": "Servidor Node.js",
+      "ip": "127.0.0.1",
+      "modulo": "SISTEMA",
+      "accion": "SERVIDOR_INICIADO",
+      "severidad": "INFO",
+      "detalle": "Servidor Chivo al Campo iniciado en puerto 3456 (Seguridad 2FA Google Authenticator, Bitácora Forense y Auto-Backup .SQL activos).",
+      "metadatos": {},
+      "hashIntegridad": "0BA16ACEE1317F93"
+    }
+  ],
+  "backupConfig": {
+    "habilitado": true,
+    "intervaloMinutos": 30,
+    "retencionMaxima": 20,
+    "ultimoBackup": "2026-12-03T19:50:24.011Z",
+    "proximoBackup": "2026-12-03T20:20:24.017Z"
+  }
 }

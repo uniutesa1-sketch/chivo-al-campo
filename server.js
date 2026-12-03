@@ -7,6 +7,9 @@ const fs = require('fs');
 const cors = require('cors');
 const os = require('os');
 const crypto = require('crypto');
+const totpService = require('./services/totp');
+const { registrarEventoBitacora, verificarIntegridadBitacora } = require('./services/auditLog');
+const sqlBackupService = require('./services/sqlBackup');
 
 // Helper para detectar dinámicamente la IP de la máquina en la red local Wi-Fi / LAN
 function getNetworkInfo() {
@@ -78,6 +81,124 @@ function writeDB(data) {
   }
 }
 
+// Helper centralizado de Trazabilidad / Bitácora Forense
+function logAudit(params = {}) {
+  try {
+    return registrarEventoBitacora({
+      readDB,
+      writeDB,
+      io,
+      ...params
+    });
+  } catch (err) {
+    console.error('Error registrando evento en bitácora:', err);
+    return null;
+  }
+}
+
+// Almacén en memoria para desafíos 2FA temporales (5 minutos de vigencia) y secretos pendientes de confirmar
+const pending2FALogins = new Map();
+const pending2FASetups = new Map();
+
+function cleanExpired2FATokens() {
+  const now = Date.now();
+  for (const [k, v] of pending2FALogins.entries()) {
+    if (v.expiresAt < now) pending2FALogins.delete(k);
+  }
+  for (const [k, v] of pending2FASetups.entries()) {
+    if (v.expiresAt < now) pending2FASetups.delete(k);
+  }
+}
+
+// Programador automático de Backups .SQL
+let autoBackupTimer = null;
+
+function getBackupConfig(db) {
+  const cfg = (db && db.backupConfig) || {};
+  return {
+    habilitado: cfg.habilitado !== false,
+    intervaloMinutos: Math.max(1, parseInt(cfg.intervaloMinutos) || 30),
+    retencionMaxima: Math.max(3, parseInt(cfg.retencionMaxima) || 20),
+    ultimoBackup: cfg.ultimoBackup || null,
+    proximoBackup: cfg.proximoBackup || null
+  };
+}
+
+function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Scheduler') {
+  try {
+    const db = readDB();
+    const cfg = getBackupConfig(db);
+    const resultado = sqlBackupService.executeSqlBackup(db, {
+      tipo,
+      generadoPor,
+      retencionMaxima: cfg.retencionMaxima
+    });
+
+    db.backupConfig = {
+      ...cfg,
+      ultimoBackup: resultado.fecha,
+      proximoBackup: cfg.habilitado
+        ? new Date(Date.now() + cfg.intervaloMinutos * 60 * 1000).toISOString()
+        : null
+    };
+
+    logAudit({
+      db,
+      usuario: generadoPor,
+      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático' : 'Gerencia',
+      modulo: 'BACKUP_SQL',
+      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA' : 'BACKUP_SQL_MANUAL'),
+      severidad: 'EXITO',
+      detalle: `Respaldo SQL generado: ${resultado.filename} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
+      metadatos: {
+        filename: resultado.filename,
+        sizeKB: resultado.sizeKB,
+        sha256: resultado.sha256,
+        tipo
+      }
+    });
+
+    writeDB(db);
+    io.emit('backup_sql_creado', { backup: resultado, config: db.backupConfig });
+    return resultado;
+  } catch (err) {
+    console.error('Error ejecutando Auto-Backup .SQL:', err);
+    return null;
+  }
+}
+
+function reprogramarAutoBackup() {
+  if (autoBackupTimer) {
+    clearInterval(autoBackupTimer);
+    autoBackupTimer = null;
+  }
+
+  const db = readDB();
+  const cfg = getBackupConfig(db);
+
+  if (!cfg.habilitado) {
+    db.backupConfig = { ...cfg, proximoBackup: null };
+    writeDB(db);
+    return;
+  }
+
+  const ms = cfg.intervaloMinutos * 60 * 1000;
+  db.backupConfig = {
+    ...cfg,
+    proximoBackup: new Date(Date.now() + ms).toISOString()
+  };
+  writeDB(db);
+
+  autoBackupTimer = setInterval(() => {
+    ejecutarAutoBackupProgramado('AUTOMATICO', 'Auto-Backup Scheduler');
+  }, ms);
+
+  // No impedir cierre limpio del proceso
+  if (typeof autoBackupTimer.unref === 'function') {
+    autoBackupTimer.unref();
+  }
+}
+
 // Bloqueo atómico simple para secuencias de e-NCF oficiales (DGII Ley 32-23)
 let ncfLock = Promise.resolve();
 function getNextNCF(tipo) {
@@ -144,8 +265,9 @@ function calcularTotalesFiscales(items, restaurante) {
 
 // ----------------- RUTAS API -----------------
 
-// Autenticación de usuarios / Login para Gerencia y Caja (Con hash seguro SHA-256)
+// Autenticación de usuarios / Login para Gerencia y Caja (Con SHA-256 + Verificación en 2 Pasos Google Authenticator)
 app.post('/api/auth/login', (req, res) => {
+  cleanExpired2FATokens();
   const { usuario, password, pin } = req.body;
   const db = readDB();
   const usuarios = db.usuarios || [];
@@ -156,21 +278,313 @@ app.post('/api/auth/login', (req, res) => {
   } else if (usuario && password) {
     const pHash = crypto.createHash('sha256').update(String(password).trim()).digest('hex');
     user = usuarios.find(u =>
-      (u.usuario.toLowerCase() === String(usuario).trim().toLowerCase() || u.email.toLowerCase() === String(usuario).trim().toLowerCase()) &&
+      (u.usuario.toLowerCase() === String(usuario).trim().toLowerCase() || (u.email && u.email.toLowerCase() === String(usuario).trim().toLowerCase())) &&
       (u.passwordHash === pHash || u.password === password)
     );
   }
 
   if (!user) {
+    logAudit({
+      req,
+      usuario: usuario || (pin ? 'PIN-Desconocido' : 'Anónimo'),
+      rol: 'No Autenticado',
+      modulo: 'AUTENTICACION',
+      accion: 'LOGIN_FALLIDO',
+      severidad: 'ADVERTENCIA',
+      detalle: `Intento fallido de inicio de sesión ${pin ? 'mediante PIN rápido' : `para el usuario "${usuario || 'vacío'}"`}.`
+    });
     return res.status(401).json({ error: 'Credenciales inválidas. Compruebe su usuario/PIN y contraseña.' });
   }
 
-  // Devolver usuario sin credenciales sensibles
-  const { password: _, passwordHash: __, pin: ___, ...userSeguro } = user;
+  // Verificar si el usuario tiene activada la Verificación en Dos Pasos (Google Authenticator TOTP)
+  if (user.totpEnabled && user.totpSecret) {
+    const tempToken = crypto.randomBytes(24).toString('hex');
+    pending2FALogins.set(tempToken, {
+      userId: user.id,
+      usuario: user.usuario,
+      expiresAt: Date.now() + 5 * 60 * 1000
+    });
+
+    logAudit({
+      req,
+      usuario: user.nombre || user.usuario,
+      rol: user.rol,
+      modulo: 'SEGURIDAD_2FA',
+      accion: 'LOGIN_2FA_REQUERIDO',
+      severidad: 'INFO',
+      detalle: `Contraseña verificada para ${user.usuario}. Esperando código de 6 dígitos de Google Authenticator.`
+    });
+
+    return res.json({
+      success: true,
+      requires2FA: true,
+      tempToken,
+      userPreview: {
+        id: user.id,
+        usuario: user.usuario,
+        nombre: user.nombre,
+        rol: user.rol
+      },
+      message: 'Ingrese el código de 6 dígitos generado por Google Authenticator.'
+    });
+  }
+
+  logAudit({
+    req,
+    usuario: user.nombre || user.usuario,
+    rol: user.rol,
+    modulo: 'AUTENTICACION',
+    accion: 'LOGIN_EXITOSO',
+    severidad: 'EXITO',
+    detalle: `Inicio de sesión exitoso (${pin ? 'PIN rápido' : 'Usuario y contraseña'}) para ${user.nombre} (${user.rol}).`
+  });
+
+  // Devolver usuario sin credenciales ni secretos sensibles
+  const { password: _, passwordHash: __, pin: ___, totpSecret: ____, totpBackupCodes: _____, ...userSeguro } = user;
   res.json({
     success: true,
-    user: userSeguro
+    requires2FA: false,
+    user: { ...userSeguro, totpEnabled: Boolean(user.totpEnabled) }
   });
+});
+
+// Paso 2 del Login: Validación del código TOTP de Google Authenticator o Código de Respaldo
+app.post('/api/auth/2fa/verify-login', (req, res) => {
+  cleanExpired2FATokens();
+  const { tempToken, code } = req.body;
+  if (!tempToken || !code) {
+    return res.status(400).json({ error: 'Debe proporcionar el token temporal y el código de 6 dígitos.' });
+  }
+
+  const pending = pending2FALogins.get(tempToken);
+  if (!pending) {
+    return res.status(401).json({ error: 'La sesión de verificación 2FA ha expirado. Inicie sesión nuevamente.' });
+  }
+
+  const db = readDB();
+  const user = (db.usuarios || []).find(u => u.id === pending.userId);
+  if (!user || !user.totpEnabled || !user.totpSecret) {
+    pending2FALogins.delete(tempToken);
+    return res.status(401).json({ error: 'Usuario no válido o 2FA no configurado.' });
+  }
+
+  const validoTotp = totpService.verifyTOTP(user.totpSecret, code, 1);
+  let usadoRespaldo = false;
+
+  if (!validoTotp) {
+    usadoRespaldo = totpService.verifyAndConsumeBackupCode(user.totpBackupCodes || [], code);
+  }
+
+  if (!validoTotp && !usadoRespaldo) {
+    logAudit({
+      req,
+      usuario: user.nombre || user.usuario,
+      rol: user.rol,
+      modulo: 'SEGURIDAD_2FA',
+      accion: '2FA_VERIFICACION_FALLIDA',
+      severidad: 'CRITICO',
+      detalle: `Código 2FA inválido ingresado para el usuario ${user.usuario}. Acceso bloqueado.`
+    });
+    return res.status(401).json({ error: 'Código de Google Authenticator incorrecto o expirado. Verifique la hora de su dispositivo.' });
+  }
+
+  pending2FALogins.delete(tempToken);
+  if (usadoRespaldo) {
+    writeDB(db);
+  }
+
+  logAudit({
+    req,
+    usuario: user.nombre || user.usuario,
+    rol: user.rol,
+    modulo: 'SEGURIDAD_2FA',
+    accion: usadoRespaldo ? 'LOGIN_2FA_RESPALDO' : 'LOGIN_2FA_EXITOSO',
+    severidad: 'EXITO',
+    detalle: usadoRespaldo
+      ? `Acceso concedido a ${user.nombre} mediante código de recuperación 2FA de un solo uso.`
+      : `Acceso verificado en dos pasos (Google Authenticator TOTP) para ${user.nombre} (${user.rol}).`
+  });
+
+  const { password: _, passwordHash: __, pin: ___, totpSecret: ____, totpBackupCodes: _____, ...userSeguro } = user;
+  res.json({
+    success: true,
+    usadoRespaldo,
+    user: { ...userSeguro, totpEnabled: true }
+  });
+});
+
+// Consultar estado 2FA del usuario y resumen de cuentas
+app.get('/api/auth/2fa/status/:usuario', (req, res) => {
+  const db = readDB();
+  const target = String(req.params.usuario || '').toLowerCase();
+  const user = (db.usuarios || []).find(u => u.usuario.toLowerCase() === target);
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  const backupDisponibles = (user.totpBackupCodes || []).filter(c => !c.usado).length;
+  const resumenUsuarios = (db.usuarios || []).map(u => ({
+    id: u.id,
+    usuario: u.usuario,
+    nombre: u.nombre,
+    rol: u.rol,
+    totpEnabled: Boolean(u.totpEnabled),
+    totpActivadoEn: u.totpActivadoEn || null
+  }));
+
+  res.json({
+    usuario: user.usuario,
+    nombre: user.nombre,
+    rol: user.rol,
+    totpEnabled: Boolean(user.totpEnabled),
+    totpActivadoEn: user.totpActivadoEn || null,
+    backupCodesRestantes: backupDisponibles,
+    usuarios: resumenUsuarios
+  });
+});
+
+// Iniciar enrolamiento de Google Authenticator (genera secreto Base32 + Código QR PNG local)
+app.post('/api/auth/2fa/setup', async (req, res) => {
+  try {
+    cleanExpired2FATokens();
+    const { usuario } = req.body;
+    const db = readDB();
+    const user = (db.usuarios || []).find(u => u.usuario.toLowerCase() === String(usuario || '').toLowerCase());
+    if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+    const secret = totpService.generateSecret(20);
+    const issuer = 'Chivo al Campo SRL';
+    const accountName = `${user.usuario}@chivoalcampo.com.do`;
+    const otpAuthUri = totpService.buildOtpAuthURI({ issuer, accountName, secret });
+    const qrDataUrl = await totpService.generateQRCodeDataURL(otpAuthUri);
+
+    pending2FASetups.set(user.usuario.toLowerCase(), {
+      secret,
+      expiresAt: Date.now() + 10 * 60 * 1000
+    });
+
+    logAudit({
+      req,
+      usuario: user.nombre || user.usuario,
+      rol: user.rol,
+      modulo: 'SEGURIDAD_2FA',
+      accion: '2FA_SETUP_INICIADO',
+      severidad: 'INFO',
+      detalle: `Se generó clave secreta TOTP y código QR para enlazar Google Authenticator en la cuenta ${user.usuario}.`
+    });
+
+    res.json({
+      success: true,
+      secret,
+      issuer,
+      accountName,
+      otpAuthUri,
+      qrDataUrl
+    });
+  } catch (err) {
+    console.error('Error en setup 2FA:', err);
+    res.status(500).json({ error: 'No se pudo generar la configuración de Google Authenticator.' });
+  }
+});
+
+// Confirmar enrolamiento de Google Authenticator validando el primer código de 6 dígitos
+app.post('/api/auth/2fa/confirm', (req, res) => {
+  cleanExpired2FATokens();
+  const { usuario, code } = req.body;
+  if (!usuario || !code) {
+    return res.status(400).json({ error: 'Debe ingresar el código de 6 dígitos que muestra Google Authenticator.' });
+  }
+
+  const key = String(usuario).toLowerCase();
+  const setup = pending2FASetups.get(key);
+  if (!setup) {
+    return res.status(400).json({ error: 'La sesión de vinculación expiró. Genere un nuevo Código QR.' });
+  }
+
+  const valido = totpService.verifyTOTP(setup.secret, code, 1);
+  if (!valido) {
+    logAudit({
+      req,
+      usuario,
+      modulo: 'SEGURIDAD_2FA',
+      accion: '2FA_CONFIRMACION_FALLIDA',
+      severidad: 'ADVERTENCIA',
+      detalle: `El código ingresado durante la vinculación de Google Authenticator para ${usuario} no coincide.`
+    });
+    return res.status(400).json({ error: 'Código incorrecto. Espere a que cambie el código en Google Authenticator e intente nuevamente.' });
+  }
+
+  const db = readDB();
+  const user = (db.usuarios || []).find(u => u.usuario.toLowerCase() === key);
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  const { plainCodes, hashedCodes } = totpService.generateBackupCodes(6);
+  user.totpEnabled = true;
+  user.totpSecret = setup.secret;
+  user.totpActivadoEn = new Date().toISOString();
+  user.totpBackupCodes = hashedCodes;
+
+  pending2FASetups.delete(key);
+
+  logAudit({
+    db,
+    req,
+    usuario: user.nombre || user.usuario,
+    rol: user.rol,
+    modulo: 'SEGURIDAD_2FA',
+    accion: '2FA_ACTIVADO',
+    severidad: 'EXITO',
+    detalle: `Verificación en Dos Pasos (Google Authenticator) ACTIVADA oficialmente para ${user.nombre} (${user.usuario}). Se emitieron 6 códigos de recuperación.`
+  });
+
+  writeDB(db);
+
+  res.json({
+    success: true,
+    mensaje: '¡Verificación en dos pasos con Google Authenticator activada correctamente!',
+    totpActivadoEn: user.totpActivadoEn,
+    backupCodes: plainCodes
+  });
+});
+
+// Desactivar Verificación en Dos Pasos (requiere contraseña o código TOTP vigente)
+app.post('/api/auth/2fa/disable', (req, res) => {
+  const { usuario, password, code } = req.body;
+  const db = readDB();
+  const user = (db.usuarios || []).find(u => u.usuario.toLowerCase() === String(usuario || '').toLowerCase());
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  let autorizado = false;
+  if (code && user.totpSecret && totpService.verifyTOTP(user.totpSecret, code, 1)) {
+    autorizado = true;
+  }
+  if (!autorizado && password) {
+    const pHash = crypto.createHash('sha256').update(String(password).trim()).digest('hex');
+    if (user.passwordHash === pHash || user.password === password) {
+      autorizado = true;
+    }
+  }
+
+  if (!autorizado) {
+    return res.status(403).json({ error: 'Debe confirmar con su contraseña actual o un código válido de Google Authenticator.' });
+  }
+
+  user.totpEnabled = false;
+  delete user.totpSecret;
+  delete user.totpBackupCodes;
+  delete user.totpActivadoEn;
+
+  logAudit({
+    db,
+    req,
+    usuario: user.nombre || user.usuario,
+    rol: user.rol,
+    modulo: 'SEGURIDAD_2FA',
+    accion: '2FA_DESACTIVADO',
+    severidad: 'ADVERTENCIA',
+    detalle: `La Verificación en Dos Pasos (Google Authenticator) fue DESACTIVADA para la cuenta ${user.usuario}.`
+  });
+
+  writeDB(db);
+  res.json({ success: true, mensaje: 'Verificación en dos pasos desactivada para esta cuenta.' });
 });
 
 app.get('/api/auth/usuarios', (req, res) => {
@@ -179,7 +593,8 @@ app.get('/api/auth/usuarios', (req, res) => {
     id: u.id,
     usuario: u.usuario,
     nombre: u.nombre,
-    rol: u.rol
+    rol: u.rol,
+    totpEnabled: Boolean(u.totpEnabled)
   }));
   res.json(publicUsers);
 });
@@ -258,10 +673,12 @@ app.get('/api/platos', (req, res) => {
 app.post('/api/platos', (req, res) => {
   const db = readDB();
   const plato = req.body;
+  let esEdicion = false;
   if (plato.id) {
     const idx = db.platos.findIndex(p => p.id === plato.id);
     if (idx !== -1) {
       db.platos[idx] = { ...db.platos[idx], ...plato };
+      esEdicion = true;
     } else {
       db.platos.push(plato);
     }
@@ -269,6 +686,15 @@ app.post('/api/platos', (req, res) => {
     plato.id = Date.now();
     db.platos.push(plato);
   }
+  logAudit({
+    db,
+    req,
+    modulo: 'CATALOGO',
+    accion: esEdicion ? 'PLATO_ACTUALIZADO' : 'PLATO_CREADO',
+    severidad: 'INFO',
+    detalle: `${esEdicion ? 'Actualizado' : 'Registrado'} plato "${plato.nombre}" (${plato.categoria || 'General'}) a RD$ ${Number(plato.precio || 0).toFixed(2)}.`,
+    metadatos: { platoId: plato.id, nombre: plato.nombre, precio: plato.precio }
+  });
   writeDB(db);
   io.emit('catalogo_actualizado', db.platos);
   res.json({ success: true, plato });
@@ -278,7 +704,17 @@ app.post('/api/platos', (req, res) => {
 app.delete('/api/platos/:id', (req, res) => {
   const platoId = parseInt(req.params.id);
   const db = readDB();
+  const eliminado = (db.platos || []).find(p => p.id === platoId);
   db.platos = (db.platos || []).filter(p => p.id !== platoId);
+  logAudit({
+    db,
+    req,
+    modulo: 'CATALOGO',
+    accion: 'PLATO_ELIMINADO',
+    severidad: 'ADVERTENCIA',
+    detalle: `Eliminado plato del menú: "${eliminado ? eliminado.nombre : `ID ${platoId}`}".`,
+    metadatos: { platoId }
+  });
   writeDB(db);
   io.emit('catalogo_actualizado', db.platos);
   res.json({ success: true, message: 'Plato eliminado correctamente' });
@@ -377,6 +813,18 @@ app.post('/api/pedidos', (req, res) => {
     if (mesa) mesa.estado = 'ocupada';
   }
 
+  logAudit({
+    db,
+    req,
+    usuario: origen === 'DELIVERY' ? 'Caja / Delivery' : `Comensal (${pedidoFinal.mesaNombre})`,
+    rol: origen === 'DELIVERY' ? 'Cajera / Delivery' : 'Comensal en Mesa',
+    modulo: 'COCINA_KDS',
+    accion: existingIndex !== -1 ? 'PEDIDO_ADICIONADO' : 'PEDIDO_CREADO',
+    severidad: 'INFO',
+    detalle: `Comanda ${pedidoFinal.id} en ${pedidoFinal.mesaNombre}: ${processedItems.length} renglones (Total acumulado RD$ ${Number(pedidoFinal.total || 0).toFixed(2)}).`,
+    metadatos: { pedidoId: pedidoFinal.id, mesaId: pedidoFinal.mesaId, total: pedidoFinal.total }
+  });
+
   writeDB(db);
 
   // Emitir evento WebSocket en tiempo real a cocina, tablets y admin
@@ -410,6 +858,18 @@ app.patch('/api/pedidos/:id/estatus', (req, res) => {
       pedido.pagado = true;
     }
   }
+
+  logAudit({
+    db,
+    req,
+    usuario: 'Estación Cocina KDS',
+    rol: 'Chef / Cocina',
+    modulo: 'COCINA_KDS',
+    accion: 'KDS_ESTATUS_ACTUALIZADO',
+    severidad: 'INFO',
+    detalle: `Comanda ${id} (${pedido.mesaNombre}) cambiada a estado "${estatusNorm.toUpperCase()}".`,
+    metadatos: { pedidoId: id, mesaId: pedido.mesaId, estatus: estatusNorm }
+  });
 
   writeDB(db);
 
@@ -451,6 +911,18 @@ app.post('/api/pedidos/:id/despachar', (req, res) => {
   if (pedido.mesaId === 99 || pedido.origen === 'DELIVERY') {
     pedido.pagado = true;
   }
+
+  logAudit({
+    db,
+    req,
+    usuario: 'Estación Cocina KDS',
+    rol: 'Chef / Cocina',
+    modulo: 'COCINA_KDS',
+    accion: 'KDS_COMANDA_DESPACHADA',
+    severidad: 'EXITO',
+    detalle: `Comanda ${id} (${pedido.mesaNombre}) despachada desde el monitor KDS.`,
+    metadatos: { pedidoId: id, mesaId: pedido.mesaId }
+  });
 
   writeDB(db);
 
@@ -1342,6 +1814,22 @@ async function procesarPagoFacturaHandler(req, res) {
     if (mesa) mesa.estado = 'disponible';
   }
 
+  logAudit({
+    db,
+    req,
+    modulo: 'FACTURACION_DGII',
+    accion: 'FACTURA_ECF_EMITIDA',
+    severidad: 'EXITO',
+    detalle: `Factura ${factura.id} timbrada con e-NCF ${factura.encf || factura.ncf} (${factura.tipoComprobante || 'E32'}) • Total: RD$ ${Number(factura.total || 0).toFixed(2)} • Pago: ${factura.metodoPago}.`,
+    metadatos: {
+      facturaId: factura.id,
+      encf: factura.encf || factura.ncf,
+      tipo: factura.tipoComprobante,
+      total: factura.total,
+      mesaId: pedido.mesaId
+    }
+  });
+
   writeDB(db);
 
   io.emit('pago_procesado', { factura, mesaId: pedido.mesaId });
@@ -1420,6 +1908,21 @@ async function cancelarFacturaHandler(req, res) {
 
     // 4. Reintegrar automáticamente insumos al inventario (Kardex)
     const reintegrosInventario = procesarEntradaInventarioPorCancelacion(factura, db);
+
+    logAudit({
+      db,
+      req,
+      modulo: 'FACTURACION_DGII',
+      accion: 'NOTA_CREDITO_E34_EMITIDA',
+      severidad: 'CRITICO',
+      detalle: `Factura ${factura.id} (${factura.encf || factura.ncf}) ANULADA mediante Nota de Crédito ${notaCreditoE34.encf}. Motivo: ${factura.motivoAnulacion}. Monto: RD$ ${Number(factura.total || 0).toFixed(2)}.`,
+      metadatos: {
+        facturaId: factura.id,
+        ncfModificado: factura.encf || factura.ncf,
+        notaCreditoE34: notaCreditoE34.encf,
+        total: factura.total
+      }
+    });
 
     writeDB(db);
 
@@ -1633,6 +2136,16 @@ app.post('/api/mesas/:id/liberar', (req, res) => {
     db.llamadasMesero = db.llamadasMesero.filter(l => l.mesaId !== mId);
   }
 
+  logAudit({
+    db,
+    req,
+    modulo: 'MESAS_SALON',
+    accion: 'MESA_LIBERADA',
+    severidad: 'INFO',
+    detalle: `Mesa ${mId} (${mesa.nombre}) liberada manualmente y marcada como DISPONIBLE.`,
+    metadatos: { mesaId: mId }
+  });
+
   writeDB(db);
 
   // 4. Sincronizar en tiempo real con Cocina, Tablets y Gerencia
@@ -1664,6 +2177,15 @@ app.post('/api/mesas/liberar-todas', (req, res) => {
   });
 
   db.llamadasMesero = [];
+
+  logAudit({
+    db,
+    req,
+    modulo: 'MESAS_SALON',
+    accion: 'TODAS_MESAS_LIBERADAS',
+    severidad: 'ADVERTENCIA',
+    detalle: `Limpieza general del salón: todas las mesas físicas (${(db.mesas || []).length}) fueron puestas en estado DISPONIBLE.`
+  });
 
   writeDB(db);
 
@@ -1751,6 +2273,15 @@ app.post('/api/inventario/movimiento', (req, res) => {
   };
 
   db.movimientosInventario.unshift(mov);
+  logAudit({
+    db,
+    req,
+    modulo: 'INVENTARIO',
+    accion: esEntrada ? 'INVENTARIO_ENTRADA' : 'INVENTARIO_SALIDA',
+    severidad: 'INFO',
+    detalle: `${esEntrada ? 'Entrada' : 'Salida'} de ${cant} ${insumo.unidad} de "${insumo.nombre}" (Stock: ${stockAnterior} -> ${insumo.cantidad}). Motivo: ${mov.referencia}.`,
+    metadatos: { insumoId: insumo.id, cantidad: cant, stockResultante: insumo.cantidad }
+  });
   writeDB(db);
 
   io.emit('inventario_actualizado', { inventario: db.inventario, movimientos: db.movimientosInventario });
@@ -1791,58 +2322,89 @@ app.post('/api/inventario/ajuste', (req, res) => {
   };
 
   db.movimientosInventario.unshift(mov);
+  logAudit({
+    db,
+    req,
+    modulo: 'INVENTARIO',
+    accion: 'INVENTARIO_AJUSTE',
+    severidad: 'INFO',
+    detalle: `Ajuste de almacén en "${item.nombre}": ${esSalida ? '-' : '+'}${cant} ${item.unidad} (Stock final: ${item.cantidad}).`,
+    metadatos: { insumoId: item.id, stockResultante: item.cantidad }
+  });
   writeDB(db);
 
   io.emit('inventario_actualizado', { inventario: db.inventario, movimientos: db.movimientosInventario });
   res.json({ success: true, item, movimiento: mov });
 });
 
-// ----------------- PURGA Y REINICIO DE FACTURAS (PARA PRUEBAS Y DOCENTE) -----------------
+// ----------------- PURGA Y REINICIO DE FACTURAS (CON AUTO-BACKUP .SQL PREVENTIVO) -----------------
 app.post('/api/sistema/reiniciar-facturas', (req, res) => {
   const { pin } = req.body;
   const db = readDB();
 
   // Validar PIN de administrador (ej: 1234)
-  const adminUser = (db.usuarios || []).find(u => u.rol === 'admin');
+  const adminUser = (db.usuarios || []).find(u => u.usuario === 'admin' || u.rol === 'admin');
   const pinValido = adminUser ? adminUser.pin : '1234';
   if (pin && pin !== pinValido && pin !== '1234') {
+    logAudit({
+      req,
+      modulo: 'SISTEMA',
+      accion: 'PURGA_FACTURAS_DENEGADA',
+      severidad: 'CRITICO',
+      detalle: 'Intento de purga de facturas rechazado por PIN de autorización incorrecto.'
+    });
     return res.status(403).json({ error: 'PIN de autorización gerencial incorrecto.' });
   }
 
+  // Generar Auto-Backup preventivo .SQL antes de purgar datos fiscales
+  const backupPreventivo = ejecutarAutoBackupProgramado('PRE-PURGA', 'Respaldo Preventivo Pre-Purga');
+
+  const dbActual = readDB();
   // 1. Vaciar facturas
-  const totalEliminadas = (db.facturas || []).length;
-  db.facturas = [];
+  const totalEliminadas = (dbActual.facturas || []).length;
+  dbActual.facturas = [];
 
   // 2. Reiniciar secuencias de comprobantes fiscales electrónicos a 0
-  if (!db.ncfConfig) db.ncfConfig = {};
-  db.ncfConfig.E31_secuencia = 0;
-  db.ncfConfig.E32_secuencia = 0;
-  db.ncfConfig.E34_secuencia = 0;
-  db.ncfConfig.B01_secuencia = 0;
-  db.ncfConfig.B02_secuencia = 0;
-  db.notasCredito = [];
+  if (!dbActual.ncfConfig) dbActual.ncfConfig = {};
+  dbActual.ncfConfig.E31_secuencia = 0;
+  dbActual.ncfConfig.E32_secuencia = 0;
+  dbActual.ncfConfig.E34_secuencia = 0;
+  dbActual.ncfConfig.B01_secuencia = 0;
+  dbActual.ncfConfig.B02_secuencia = 0;
+  dbActual.notasCredito = [];
 
   // 3. Limpiar pedidos
-  db.pedidos = [];
+  dbActual.pedidos = [];
 
   // 4. Liberar todas las mesas físicas
-  (db.mesas || []).forEach(m => {
+  (dbActual.mesas || []).forEach(m => {
     m.estado = 'disponible';
   });
 
   // 5. Limpiar llamadas de mesero
-  db.llamadasMesero = [];
+  dbActual.llamadasMesero = [];
 
-  writeDB(db);
+  logAudit({
+    db: dbActual,
+    req,
+    modulo: 'SISTEMA',
+    accion: 'PURGA_REINICIO_FACTURAS',
+    severidad: 'CRITICO',
+    detalle: `Se purgaron ${totalEliminadas} facturas y se reiniciaron secuencias e-NCF a 0. Respaldo preventivo generado: ${backupPreventivo ? backupPreventivo.filename : 'N/A'}.`,
+    metadatos: { totalEliminadas, backupPreventivo: backupPreventivo ? backupPreventivo.filename : null }
+  });
+
+  writeDB(dbActual);
 
   // Emitir eventos en tiempo real
   io.emit('pago_procesado', {});
-  io.emit('mesas_actualizadas', db.mesas);
+  io.emit('mesas_actualizadas', dbActual.mesas);
   io.emit('facturas_reiniciadas', { success: true });
 
   res.json({
     success: true,
-    message: `Se purgaron ${totalEliminadas} facturas y las secuencias e-NCF (E31/E32/E34) han sido reiniciadas a 0.`
+    backupPreventivo: backupPreventivo ? backupPreventivo.filename : null,
+    message: `Se purgaron ${totalEliminadas} facturas y las secuencias e-NCF (E31/E32/E34) han sido reiniciadas a 0. Se guardó respaldo SQL preventivo.`
   });
 });
 
@@ -1856,11 +2418,13 @@ app.post('/api/empleados', (req, res) => {
   const db = readDB();
   if (!db.empleados) db.empleados = [];
   const emp = req.body;
+  let esEdicion = false;
 
   if (emp.id) {
     const idx = db.empleados.findIndex(e => e.id === emp.id);
     if (idx !== -1) {
       db.empleados[idx] = { ...db.empleados[idx], ...emp };
+      esEdicion = true;
     } else {
       db.empleados.push(emp);
     }
@@ -1868,6 +2432,16 @@ app.post('/api/empleados', (req, res) => {
     emp.id = Date.now();
     db.empleados.push(emp);
   }
+
+  logAudit({
+    db,
+    req,
+    modulo: 'PERSONAL',
+    accion: esEdicion ? 'EMPLEADO_ACTUALIZADO' : 'EMPLEADO_REGISTRADO',
+    severidad: 'INFO',
+    detalle: `${esEdicion ? 'Actualizado' : 'Registrado'} colaborador "${emp.nombre}" (${emp.cargo || 'Personal'} • Turno ${emp.turno || 'General'}).`,
+    metadatos: { empleadoId: emp.id }
+  });
 
   writeDB(db);
   res.json({ success: true, empleado: emp });
@@ -1877,7 +2451,17 @@ app.delete('/api/empleados/:id', (req, res) => {
   const id = parseInt(req.params.id);
   const db = readDB();
   if (!db.empleados) db.empleados = [];
+  const eliminado = db.empleados.find(e => e.id === id);
   db.empleados = db.empleados.filter(e => e.id !== id);
+  logAudit({
+    db,
+    req,
+    modulo: 'PERSONAL',
+    accion: 'EMPLEADO_ELIMINADO',
+    severidad: 'ADVERTENCIA',
+    detalle: `Colaborador retirado de nómina: "${eliminado ? eliminado.nombre : `ID ${id}`}".`,
+    metadatos: { empleadoId: id }
+  });
   writeDB(db);
   res.json({ success: true });
 });
@@ -2203,42 +2787,194 @@ app.post('/api/saas/pagar-suscripcion', (req, res) => {
 });
 
 // =========================================================
-// MÓDULO DE AUTENTICACIÓN Y CONTROL DE ACCESO (SHA-256)
+// MÓDULO DE TRAZABILIDAD Y BITÁCORA FORENSE (AUDIT LOG)
 // =========================================================
-app.post('/api/auth/login', (req, res) => {
-  const { usuario, password, pin } = req.body;
+app.get('/api/bitacora', (req, res) => {
   const db = readDB();
-  const usuarios = db.usuarios || [];
+  const bitacoraCompleta = db.bitacora || [];
+  const { modulo, severidad, usuario, desde, hasta, q, limite } = req.query;
 
-  let userEncontrado = null;
-
-  if (pin) {
-    userEncontrado = usuarios.find(u => String(u.pin).trim() === String(pin).trim());
-  } else if (usuario && password) {
-    const pHash = crypto.createHash('sha256').update(String(password).trim()).digest('hex');
-    userEncontrado = usuarios.find(u =>
-      (u.usuario.toLowerCase() === String(usuario).trim().toLowerCase() || u.email.toLowerCase() === String(usuario).trim().toLowerCase()) &&
-      (u.passwordHash === pHash || u.password === password)
+  let filtrada = bitacoraCompleta;
+  if (modulo && modulo !== 'TODOS') {
+    filtrada = filtrada.filter(b => String(b.modulo).toUpperCase() === String(modulo).toUpperCase());
+  }
+  if (severidad && severidad !== 'TODAS') {
+    filtrada = filtrada.filter(b => String(b.severidad).toUpperCase() === String(severidad).toUpperCase());
+  }
+  if (usuario && usuario !== 'TODOS') {
+    const uNorm = String(usuario).toLowerCase();
+    filtrada = filtrada.filter(b => String(b.usuario || '').toLowerCase().includes(uNorm));
+  }
+  if (desde) {
+    const dTime = new Date(desde + 'T00:00:00').getTime();
+    if (!Number.isNaN(dTime)) filtrada = filtrada.filter(b => new Date(b.fecha).getTime() >= dTime);
+  }
+  if (hasta) {
+    const hTime = new Date(hasta + 'T23:59:59.999').getTime();
+    if (!Number.isNaN(hTime)) filtrada = filtrada.filter(b => new Date(b.fecha).getTime() <= hTime);
+  }
+  if (q && q.trim()) {
+    const term = q.trim().toLowerCase();
+    filtrada = filtrada.filter(b =>
+      String(b.id || '').toLowerCase().includes(term) ||
+      String(b.usuario || '').toLowerCase().includes(term) ||
+      String(b.modulo || '').toLowerCase().includes(term) ||
+      String(b.accion || '').toLowerCase().includes(term) ||
+      String(b.detalle || '').toLowerCase().includes(term) ||
+      String(b.ip || '').toLowerCase().includes(term)
     );
   }
 
-  if (!userEncontrado) {
-    return res.status(401).json({ success: false, error: 'Credenciales inválidas o PIN incorrecto' });
-  }
+  const integridad = verificarIntegridadBitacora(bitacoraCompleta);
+  const maxLim = Math.min(1000, Math.max(10, parseInt(limite) || 300));
 
-  // Devolver datos seguros sin hash ni pin
-  const { password: _, passwordHash: __, pin: ___, ...usuarioSeguro } = userEncontrado;
+  const resumen = {
+    totalGeneral: bitacoraCompleta.length,
+    totalFiltrado: filtrada.length,
+    criticos: bitacoraCompleta.filter(b => b.severidad === 'CRITICO').length,
+    advertencias: bitacoraCompleta.filter(b => b.severidad === 'ADVERTENCIA').length,
+    exitos: bitacoraCompleta.filter(b => b.severidad === 'EXITO').length,
+    modulosUnicos: [...new Set(bitacoraCompleta.map(b => b.modulo))].sort()
+  };
+
   res.json({
-    success: true,
-    usuario: usuarioSeguro,
-    mensaje: `Bienvenido al sistema, ${usuarioSeguro.nombre}`
+    integridad,
+    resumen,
+    registros: filtrada.slice(0, maxLim)
   });
 });
 
-app.get('/api/auth/usuarios', (req, res) => {
+app.get('/api/bitacora/verificar', (req, res) => {
   const db = readDB();
-  const usuariosSeguros = (db.usuarios || []).map(({ password, passwordHash, pin, ...u }) => u);
-  res.json(usuariosSeguros);
+  const integridad = verificarIntegridadBitacora(db.bitacora || []);
+  res.json(integridad);
+});
+
+app.post('/api/bitacora/evento', (req, res) => {
+  const { modulo, accion, severidad, detalle, metadatos } = req.body || {};
+  if (!accion) return res.status(400).json({ error: 'La acción es obligatoria' });
+  const registro = logAudit({
+    req,
+    modulo: modulo || 'SISTEMA',
+    accion,
+    severidad: severidad || 'INFO',
+    detalle: detalle || '',
+    metadatos: metadatos || {}
+  });
+  res.json({ success: true, registro });
+});
+
+// =========================================================
+// MÓDULO DE AUTO-BACKUP .SQL PROGRAMADO Y DESCARGA
+// =========================================================
+app.get('/api/backups', (req, res) => {
+  const db = readDB();
+  const config = getBackupConfig(db);
+  const archivos = sqlBackupService.listSqlBackups();
+  res.json({
+    config,
+    totalBackups: archivos.length,
+    archivos
+  });
+});
+
+app.post('/api/backups/ejecutar', (req, res) => {
+  const actor = req.headers['x-audit-user'] ? decodeURIComponent(req.headers['x-audit-user']) : 'Gerencia';
+  const resultado = ejecutarAutoBackupProgramado('MANUAL', actor);
+  if (!resultado) {
+    return res.status(500).json({ error: 'No se pudo generar el respaldo .SQL.' });
+  }
+  res.json({
+    success: true,
+    mensaje: `Respaldo SQL generado con éxito: ${resultado.filename} (${resultado.sizeKB} KB)`,
+    backup: resultado,
+    archivos: sqlBackupService.listSqlBackups()
+  });
+});
+
+app.post('/api/backups/config', (req, res) => {
+  const { habilitado, intervaloMinutos, retencionMaxima } = req.body || {};
+  const db = readDB();
+  const actual = getBackupConfig(db);
+
+  const nuevaCfg = {
+    ...actual,
+    habilitado: typeof habilitado === 'boolean' ? habilitado : actual.habilitado,
+    intervaloMinutos: intervaloMinutos ? Math.max(1, Math.min(1440, parseInt(intervaloMinutos))) : actual.intervaloMinutos,
+    retencionMaxima: retencionMaxima ? Math.max(3, Math.min(100, parseInt(retencionMaxima))) : actual.retencionMaxima
+  };
+
+  db.backupConfig = nuevaCfg;
+  logAudit({
+    db,
+    req,
+    modulo: 'BACKUP_SQL',
+    accion: 'BACKUP_CONFIG_ACTUALIZADA',
+    severidad: 'INFO',
+    detalle: `Auto-Backup .SQL ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Frecuencia: cada ${nuevaCfg.intervaloMinutos} min • Retención máx: ${nuevaCfg.retencionMaxima} archivos.`,
+    metadatos: nuevaCfg
+  });
+  writeDB(db);
+
+  reprogramarAutoBackup();
+  const dbRefrescada = readDB();
+  res.json({
+    success: true,
+    config: getBackupConfig(dbRefrescada),
+    mensaje: 'Configuración de Auto-Backup .SQL actualizada y reprogramada.'
+  });
+});
+
+app.get('/api/backups/descargar/:filename', (req, res) => {
+  const resolved = sqlBackupService.resolveBackupFilePath(req.params.filename);
+  if (!resolved) {
+    return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado.' });
+  }
+
+  logAudit({
+    req,
+    modulo: 'BACKUP_SQL',
+    accion: 'BACKUP_SQL_DESCARGADO',
+    severidad: 'INFO',
+    detalle: `Descarga del archivo de respaldo SQL: ${resolved.safeName}.`,
+    metadatos: { filename: resolved.safeName }
+  });
+
+  res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${resolved.safeName}"`);
+  res.sendFile(resolved.fullPath);
+});
+
+app.get('/api/backups/preview/:filename', (req, res) => {
+  const resolved = sqlBackupService.resolveBackupFilePath(req.params.filename);
+  if (!resolved) {
+    return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado.' });
+  }
+  const contenido = fs.readFileSync(resolved.fullPath, 'utf8');
+  const lineas = contenido.split('\n');
+  res.json({
+    filename: resolved.safeName,
+    totalLineas: lineas.length,
+    preview: lineas.slice(0, 220).join('\n'),
+    truncado: lineas.length > 220
+  });
+});
+
+app.delete('/api/backups/:filename', (req, res) => {
+  const resolved = sqlBackupService.resolveBackupFilePath(req.params.filename);
+  if (!resolved) {
+    return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado.' });
+  }
+  fs.unlinkSync(resolved.fullPath);
+  logAudit({
+    req,
+    modulo: 'BACKUP_SQL',
+    accion: 'BACKUP_SQL_ELIMINADO',
+    severidad: 'ADVERTENCIA',
+    detalle: `Respaldo SQL eliminado del servidor: ${resolved.safeName}.`,
+    metadatos: { filename: resolved.safeName }
+  });
+  res.json({ success: true, archivos: sqlBackupService.listSqlBackups() });
 });
 
 // =========================================================
@@ -2407,6 +3143,26 @@ io.on('connection', (socket) => {
 // Iniciar servidor escuchando en todas las interfaces de red (0.0.0.0)
 server.listen(PORT, '0.0.0.0', () => {
   const netInfo = getNetworkInfo();
+
+  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado
+  const dbInit = readDB();
+  const backupsExistentes = sqlBackupService.listSqlBackups();
+  logAudit({
+    db: dbInit,
+    usuario: 'Sistema',
+    rol: 'Servidor Node.js',
+    modulo: 'SISTEMA',
+    accion: 'SERVIDOR_INICIADO',
+    severidad: 'INFO',
+    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (Seguridad 2FA Google Authenticator, Bitácora Forense y Auto-Backup .SQL activos).`
+  });
+  writeDB(dbInit);
+
+  if (backupsExistentes.length === 0) {
+    ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial del Servidor');
+  }
+  reprogramarAutoBackup();
+
   console.log(`====================================================`);
   console.log(`🔥 RESTAURANTE CHIVO AL CAMPO - SISTEMA MULTI-MODO`);
   console.log(`📍 Servidor Local (PC):    http://localhost:${PORT}`);
@@ -2415,6 +3171,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`📲 Pago Móvil (PayPal QR): http://${netInfo.primaryIP}:${PORT}/paypal-movil.html?mesa=4`);
   console.log(`🍳 PGM_COCINA (KDS):       http://${netInfo.primaryIP}:${PORT}/cocina.html`);
   console.log(`💼 PGM_ADMIN (Gerencia):   http://${netInfo.primaryIP}:${PORT}/admin.html`);
+  console.log(`🔐 Seguridad:              2FA Google Authenticator + Bitácora + Auto-Backup .SQL`);
   if (netInfo.allIPs.length > 1) {
     console.log(`🌐 Interfaces de red:     ${netInfo.allIPs.map(i => `${i.name}: ${i.ip}`).join(' | ')}`);
   }

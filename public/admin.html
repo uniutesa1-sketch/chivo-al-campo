@@ -290,6 +290,40 @@
         </div>
       </div>
 
+      <!-- Paso 2: Verificación en Dos Pasos (Google Authenticator TOTP) -->
+      <div id="login2FAForm" style="display: none; margin-bottom: 1.25rem; text-align: center;">
+        <div
+          style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 0.9rem; margin-bottom: 1rem;">
+          <div style="font-size: 1.8rem; color: #38bdf8; margin-bottom: 0.35rem;">
+            <i class="fa-solid fa-mobile-screen-button"></i>
+          </div>
+          <div style="font-weight: 800; color: #fff; font-size: 0.95rem;">
+            Verificación en Dos Pasos (2FA)
+          </div>
+          <div id="login2FAUserLabel" style="font-size: 0.78rem; color: #bae6fd; margin-top: 0.25rem;">
+            Abra Google Authenticator e ingrese el código de 6 dígitos.
+          </div>
+        </div>
+
+        <label style="font-size: 0.78rem; color: var(--text-secondary); display: block; margin-bottom: 0.4rem;">
+          Código de Google Authenticator (6 dígitos) o Código de Respaldo:
+        </label>
+        <input type="text" id="login2FACode" maxlength="9" autocomplete="one-time-code" inputmode="numeric"
+          placeholder="000000"
+          onkeydown="if(event.key==='Enter') verificarCodigo2FALogin()"
+          style="width: 100%; font-size: 1.75rem; text-align: center; letter-spacing: 0.4rem; padding: 0.65rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #38bdf8; border: 1.5px solid rgba(56, 189, 248, 0.5); font-weight: 800; font-family: monospace; margin-bottom: 0.85rem;">
+
+        <div style="display: flex; gap: 0.6rem;">
+          <button type="button" onclick="cancelarPaso2FA()" class="btn btn-outline btn-sm" style="flex: 1;">
+            <i class="fa-solid fa-arrow-left"></i> Volver
+          </button>
+          <button type="button" id="btnVerify2FALogin" onclick="verificarCodigo2FALogin()" class="btn btn-primary btn-sm"
+            style="flex: 1.8; font-weight: 800; background: #0284c7; border-color: #0284c7;">
+            <i class="fa-solid fa-shield-check"></i> Verificar y Entrar
+          </button>
+        </div>
+      </div>
+
       <!-- Alerta de Error -->
       <div id="loginErrorMsg"
         style="display: none; background: rgba(239, 68, 68, 0.15); border: 1px solid #ef4444; color: #fca5a5; padding: 0.6rem; border-radius: var(--radius-sm); font-size: 0.8rem; margin-bottom: 1rem;">
@@ -436,6 +470,18 @@
     </button>
     <button class="admin-nav-btn" onclick="cambiarPestana('ia', this)">
       <i class="fa-solid fa-brain"></i> IA Predictiva (Google Gemini)
+    </button>
+    <button class="admin-nav-btn" id="btnNavBitacora" onclick="cambiarPestana('bitacora', this)"
+      style="color: #38bdf8;">
+      <i class="fa-solid fa-clipboard-list"></i> Bitácora
+    </button>
+    <button class="admin-nav-btn" id="btnNavBackups" onclick="cambiarPestana('backups', this)"
+      style="color: #34d399;">
+      <i class="fa-solid fa-database"></i> Auto-Backup .SQL
+    </button>
+    <button class="admin-nav-btn" id="btnNavSeguridad2FA" onclick="cambiarPestana('seguridad2fa', this)"
+      style="color: #f472b6;">
+      <i class="fa-solid fa-shield-halved"></i> Seguridad 2FA
     </button>
     <button class="admin-nav-btn" onclick="cambiarPestana('saas', this)">
       <i class="fa-brands fa-paypal"></i> Licencia SaaS
@@ -1677,6 +1723,425 @@
 
     </div>
 
+    <!-- ================= PESTAÑA: BITÁCORA Y TRAZABILIDAD FORENSE ================= -->
+    <div id="tab-bitacora" class="tab-content" style="display: none;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.4rem;">
+        <div>
+          <h3 style="font-size: 1.35rem; font-weight: 800; color: #fff;">
+            <i class="fa-solid fa-clipboard-list" style="color: #38bdf8;"></i> Bitácora de Trazabilidad & Auditoría Forense
+          </h3>
+          <p style="color: var(--text-muted); font-size: 0.85rem;">
+            Registro cronológico e inmutable (encadenado con SHA-256) de todas las acciones relevantes del sistema.
+          </p>
+        </div>
+        <div style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
+          <span id="badgeIntegridadBitacora" class="badge badge-green" style="font-size: 0.8rem; padding: 0.45rem 0.8rem;">
+            <i class="fa-solid fa-link"></i> Cadena SHA-256 Íntegra
+          </span>
+          <button onclick="verificarCadenaBitacora()" class="btn btn-outline btn-sm" style="border-color: #38bdf8; color: #38bdf8;">
+            <i class="fa-solid fa-magnifying-glass-chart"></i> Auditar Integridad
+          </button>
+          <button onclick="exportarBitacoraCSV()" class="btn btn-outline btn-sm" style="border-color: #10b981; color: #34d399;">
+            <i class="fa-solid fa-file-excel"></i> Exportar CSV
+          </button>
+          <button onclick="imprimirBitacora()" class="btn btn-outline btn-sm" style="border-color: var(--accent-gold); color: var(--accent-gold);">
+            <i class="fa-solid fa-print"></i> Imprimir / PDF
+          </button>
+          <button onclick="cargarBitacora()" class="btn btn-primary btn-sm">
+            <i class="fa-solid fa-rotate"></i> Actualizar
+          </button>
+        </div>
+      </div>
+
+      <!-- KPIs de Bitácora -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin-bottom: 1.25rem;">
+        <div style="background: var(--bg-surface); padding: 1rem; border-radius: var(--radius-sm); border-left: 4px solid #38bdf8;">
+          <div style="font-size: 0.74rem; color: var(--text-muted); font-weight: 700;">EVENTOS REGISTRADOS</div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: #fff;" id="statBitacoraTotal">0</div>
+        </div>
+        <div style="background: var(--bg-surface); padding: 1rem; border-radius: var(--radius-sm); border-left: 4px solid #10b981;">
+          <div style="font-size: 0.74rem; color: var(--text-muted); font-weight: 700;">OPERACIONES EXITOSAS</div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: #10b981;" id="statBitacoraExitos">0</div>
+        </div>
+        <div style="background: var(--bg-surface); padding: 1rem; border-radius: var(--radius-sm); border-left: 4px solid #f59e0b;">
+          <div style="font-size: 0.74rem; color: var(--text-muted); font-weight: 700;">ADVERTENCIAS</div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: #f59e0b;" id="statBitacoraAdvertencias">0</div>
+        </div>
+        <div style="background: var(--bg-surface); padding: 1rem; border-radius: var(--radius-sm); border-left: 4px solid #ef4444;">
+          <div style="font-size: 0.74rem; color: var(--text-muted); font-weight: 700;">EVENTOS CRÍTICOS</div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: #ef4444;" id="statBitacoraCriticos">0</div>
+        </div>
+      </div>
+
+      <!-- Filtros de Bitácora -->
+      <div
+        style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1rem; margin-bottom: 1.25rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; align-items: end;">
+        <div>
+          <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Módulo:</label>
+          <select id="filtroBitacoraModulo" onchange="cargarBitacora()"
+            style="width: 100%; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+            <option value="TODOS">Todos los Módulos</option>
+            <option value="AUTENTICACION">Autenticación</option>
+            <option value="SEGURIDAD_2FA">Seguridad 2FA (Google Auth)</option>
+            <option value="FACTURACION_DGII">Facturación DGII (e-CF)</option>
+            <option value="MESAS_SALON">Mesas & Salón</option>
+            <option value="COCINA_KDS">Cocina KDS</option>
+            <option value="INVENTARIO">Inventario & Kardex</option>
+            <option value="BACKUP_SQL">Auto-Backup .SQL</option>
+            <option value="CATALOGO">Catálogo de Platos</option>
+            <option value="PERSONAL">Personal & Nómina</option>
+            <option value="SISTEMA">Sistema</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Severidad:</label>
+          <select id="filtroBitacoraSeveridad" onchange="cargarBitacora()"
+            style="width: 100%; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+            <option value="TODAS">Todas las Severidades</option>
+            <option value="INFO">Información (INFO)</option>
+            <option value="EXITO">Éxito (EXITO)</option>
+            <option value="ADVERTENCIA">Advertencia</option>
+            <option value="CRITICO">Crítico / Alerta</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Desde:</label>
+          <input type="date" id="filtroBitacoraDesde" onchange="cargarBitacora()"
+            style="width: 100%; padding: 0.52rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+        </div>
+        <div>
+          <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Hasta:</label>
+          <input type="date" id="filtroBitacoraHasta" onchange="cargarBitacora()"
+            style="width: 100%; padding: 0.52rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+        </div>
+        <div>
+          <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Búsqueda rápida:</label>
+          <input type="text" id="filtroBitacoraTexto" oninput="cargarBitacora()" placeholder="Usuario, acción, NCF, IP..."
+            style="width: 100%; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+        </div>
+      </div>
+
+      <!-- Tabla de Bitácora -->
+      <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow-x: auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Fecha y Hora</th>
+              <th>Usuario / Rol</th>
+              <th>IP</th>
+              <th>Módulo</th>
+              <th>Acción</th>
+              <th>Severidad</th>
+              <th>Detalle del Evento</th>
+              <th>Hash SHA-256</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyBitacora">
+            <tr><td colspan="9" style="text-align:center; padding: 2rem; color: var(--text-muted);">Cargando bitácora de trazabilidad...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ================= PESTAÑA: AUTO-BACKUP .SQL ================= -->
+    <div id="tab-backups" class="tab-content" style="display: none;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.4rem;">
+        <div>
+          <h3 style="font-size: 1.35rem; font-weight: 800; color: #fff;">
+            <i class="fa-solid fa-database" style="color: #34d399;"></i> Centro de Respaldo Automático (.SQL)
+          </h3>
+          <p style="color: var(--text-muted); font-size: 0.85rem;">
+            Generación automática y programada de dumps relacionales .SQL (DDL + DML + SHA-256) compatibles con MySQL, MariaDB y PostgreSQL.
+          </p>
+        </div>
+        <div style="display: flex; gap: 0.65rem; flex-wrap: wrap;">
+          <button id="btnEjecutarBackupAhora" onclick="ejecutarBackupSQLManual()" class="btn btn-primary"
+            style="background: #059669; border-color: #059669; font-weight: 800;">
+            <i class="fa-solid fa-cloud-arrow-down"></i> Generar Backup .SQL Ahora
+          </button>
+          <button onclick="cargarBackupsSQL()" class="btn btn-outline btn-sm">
+            <i class="fa-solid fa-rotate"></i> Refrescar
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel de Configuración del Programador Automático -->
+      <div
+        style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.25rem; margin-bottom: 1.5rem;">
+        <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1.25rem;">
+          <h4 style="font-size: 1rem; font-weight: 800; color: #fff; margin-bottom: 0.9rem; display: flex; align-items: center; gap: 0.5rem;">
+            <i class="fa-solid fa-clock-rotate-left" style="color: #34d399;"></i> Programador de Auto-Backup
+          </h4>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem; margin-bottom: 1rem;">
+            <div>
+              <label style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-bottom: 0.3rem;">Estado del Scheduler:</label>
+              <select id="backupConfigEstado"
+                style="width: 100%; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+                <option value="true">🟢 Activo (Automático)</option>
+                <option value="false">⏸️ Pausado (Solo Manual)</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-bottom: 0.3rem;">Frecuencia:</label>
+              <select id="backupConfigIntervalo"
+                style="width: 100%; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+                <option value="1">Cada 1 minuto (Prueba rápida)</option>
+                <option value="5">Cada 5 minutos</option>
+                <option value="15">Cada 15 minutos</option>
+                <option value="30" selected>Cada 30 minutos (Estándar)</option>
+                <option value="60">Cada 1 hora</option>
+                <option value="360">Cada 6 horas</option>
+                <option value="1440">Cada 24 horas (Diario)</option>
+              </select>
+            </div>
+          </div>
+          <div style="display: flex; align-items: end; gap: 0.85rem;">
+            <div style="flex: 1;">
+              <label style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-bottom: 0.3rem;">Retención máxima de archivos .SQL:</label>
+              <input type="number" id="backupConfigRetencion" min="3" max="100" value="20"
+                style="width: 100%; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+            </div>
+            <button onclick="guardarConfigBackupSQL()" class="btn btn-primary btn-sm" style="padding: 0.6rem 1.1rem; font-weight: 700;">
+              <i class="fa-solid fa-floppy-disk"></i> Guardar Regla
+            </button>
+          </div>
+        </div>
+
+        <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1.25rem; display: flex; flex-direction: column; justify-content: space-between;">
+          <h4 style="font-size: 1rem; font-weight: 800; color: #fff; margin-bottom: 0.8rem; display: flex; align-items: center; gap: 0.5rem;">
+            <i class="fa-solid fa-shield-virus" style="color: var(--accent-gold);"></i> Estado de Respaldo en Disco
+          </h4>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; font-size: 0.85rem;">
+            <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
+              <div style="font-size: 0.72rem; color: var(--text-muted);">ARCHIVOS .SQL EN DISCO</div>
+              <div style="font-size: 1.4rem; font-weight: 800; color: #34d399;" id="statBackupCount">0</div>
+            </div>
+            <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
+              <div style="font-size: 0.72rem; color: var(--text-muted);">TABLAS RESPALDADAS</div>
+              <div style="font-size: 1.4rem; font-weight: 800; color: var(--accent-gold);">13 Tablas</div>
+            </div>
+            <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
+              <div style="font-size: 0.72rem; color: var(--text-muted);">ÚLTIMO BACKUP</div>
+              <div style="font-size: 0.8rem; font-weight: 700; color: #fff; margin-top: 2px;" id="statBackupUltimo">--</div>
+            </div>
+            <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
+              <div style="font-size: 0.72rem; color: var(--text-muted);">PRÓXIMO AUTO-BACKUP</div>
+              <div style="font-size: 0.8rem; font-weight: 700; color: #38bdf8; margin-top: 2px;" id="statBackupProximo">--</div>
+            </div>
+          </div>
+          <div style="margin-top: 0.75rem; font-size: 0.76rem; color: var(--text-muted);">
+            <i class="fa-solid fa-circle-info" style="color: #38bdf8;"></i> Ruta local: <code>data/backups/*.sql</code> • Incluye respaldo automático preventivo antes de cualquier purga fiscal.
+          </div>
+        </div>
+      </div>
+
+      <!-- Tabla de Archivos .SQL -->
+      <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow-x: auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Archivo .SQL</th>
+              <th>Origen / Tipo</th>
+              <th>Fecha y Hora</th>
+              <th>Tamaño</th>
+              <th style="text-align: right;">Acciones</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyBackupsSQL">
+            <tr><td colspan="5" style="text-align:center; padding: 2rem; color: var(--text-muted);">Cargando historial de respaldos .SQL...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ================= PESTAÑA: SEGURIDAD 2FA (GOOGLE AUTHENTICATOR) ================= -->
+    <div id="tab-seguridad2fa" class="tab-content" style="display: none;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.5rem;">
+        <div>
+          <h3 style="font-size: 1.35rem; font-weight: 800; color: #fff;">
+            <i class="fa-solid fa-shield-halved" style="color: #f472b6;"></i> Verificación en Dos Pasos (Google Authenticator • TOTP)
+          </h3>
+          <p style="color: var(--text-muted); font-size: 0.85rem;">
+            Protección criptográfica estándar RFC 6238 (códigos dinámicos de 6 dígitos cada 30 segundos) para el acceso administrativo.
+          </p>
+        </div>
+        <button onclick="cargarEstado2FA()" class="btn btn-outline btn-sm">
+          <i class="fa-solid fa-rotate"></i> Actualizar Estado
+        </button>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.4rem; align-items: start;">
+        <!-- Tarjeta 1: Configuración de la Cuenta Activa -->
+        <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+            <div>
+              <div style="font-size: 0.78rem; color: var(--text-muted); font-weight: 600;">CUENTA ACTUAL</div>
+              <div style="font-size: 1.15rem; font-weight: 800; color: #fff;" id="sec2FAUserName">--</div>
+            </div>
+            <span id="sec2FAStatusBadge" class="badge badge-gold">Consultando...</span>
+          </div>
+
+          <!-- Estado: INACTIVO (Botón para iniciar enrolamiento) -->
+          <div id="sec2FAPanelInactivo" style="display: none;">
+            <p style="font-size: 0.85rem; color: var(--text-secondary); line-height: 1.5; margin-bottom: 1.2rem;">
+              Su cuenta aún no tiene activada la verificación en dos pasos. Al habilitarla, cada inicio de sesión solicitará un código temporal de 6 dígitos generado en su teléfono mediante la aplicación <strong>Google Authenticator</strong> (Android / iOS).
+            </p>
+            <button onclick="iniciarConfiguracion2FA()" class="btn btn-primary"
+              style="width: 100%; font-weight: 800; background: linear-gradient(135deg, #0284c7, #2563eb); border: none;">
+              <i class="fa-solid fa-qrcode"></i> Configurar Google Authenticator (Generar QR)
+            </button>
+          </div>
+
+          <!-- Estado: PROCESO DE ENROLAMIENTO (QR + Verificación) -->
+          <div id="sec2FAPanelSetup" style="display: none;">
+            <div style="background: var(--bg-surface-elevated); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 1rem; text-align: center; margin-bottom: 1rem;">
+              <div style="font-size: 0.84rem; font-weight: 700; color: #38bdf8; margin-bottom: 0.6rem;">
+                Paso 1: Escanea este Código QR con Google Authenticator
+              </div>
+              <div style="background: #fff; padding: 10px; border-radius: 10px; display: inline-block; margin-bottom: 0.75rem;">
+                <img id="sec2FAQRImage" src="" alt="QR Google Authenticator" style="width: 200px; height: 200px; display: block;">
+              </div>
+              <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.3rem;">
+                ¿No puedes escanear? Ingresa esta clave manual (Base32):
+              </div>
+              <div style="display: flex; align-items: center; justify-content: center; gap: 0.5rem;">
+                <code id="sec2FASecretText"
+                  style="background: #0f172a; color: var(--accent-gold); padding: 0.4rem 0.75rem; border-radius: 6px; font-size: 0.82rem; letter-spacing: 0.08rem; font-weight: 700;">----</code>
+                <button onclick="copiarSecreto2FA()" class="btn btn-outline btn-sm" title="Copiar clave">
+                  <i class="fa-solid fa-copy"></i>
+                </button>
+              </div>
+            </div>
+
+            <div style="margin-bottom: 0.9rem;">
+              <label style="font-size: 0.82rem; font-weight: 700; color: #fff; display: block; margin-bottom: 0.4rem;">
+                Paso 2: Ingresa el código de 6 dígitos que aparece en Google Authenticator:
+              </label>
+              <input type="text" id="sec2FAConfirmCode" maxlength="6" inputmode="numeric" placeholder="000000"
+                style="width: 100%; font-size: 1.5rem; text-align: center; letter-spacing: 0.4rem; padding: 0.6rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #34d399; border: 1.5px solid #34d399; font-weight: 800; font-family: monospace;">
+            </div>
+
+            <div style="display: flex; gap: 0.65rem;">
+              <button onclick="cancelarSetup2FA()" class="btn btn-outline" style="flex: 1;">Cancelar</button>
+              <button onclick="confirmarActivacion2FA()" class="btn btn-primary"
+                style="flex: 1.6; background: #059669; border-color: #059669; font-weight: 800;">
+                <i class="fa-solid fa-check-double"></i> Verificar y Activar 2FA
+              </button>
+            </div>
+          </div>
+
+          <!-- Estado: ACTIVO -->
+          <div id="sec2FAPanelActivo" style="display: none;">
+            <div style="background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: var(--radius-sm); padding: 1rem; margin-bottom: 1rem;">
+              <div style="font-weight: 800; color: #34d399; margin-bottom: 0.35rem;">
+                <i class="fa-solid fa-circle-check"></i> Cuenta Protegida con Google Authenticator
+              </div>
+              <div style="font-size: 0.82rem; color: #cbd5e1;" id="sec2FAActivadoInfo">
+                Verificación en dos pasos activa.
+              </div>
+              <div style="font-size: 0.8rem; color: var(--accent-gold); margin-top: 0.35rem;" id="sec2FABackupCount">
+                Códigos de respaldo disponibles: 6
+              </div>
+            </div>
+
+            <!-- Códigos de Respaldo recién generados (solo visibles al activar) -->
+            <div id="sec2FABackupCodesBox"
+              style="display: none; background: rgba(245, 158, 11, 0.1); border: 1px dashed var(--accent-gold); border-radius: var(--radius-sm); padding: 1rem; margin-bottom: 1rem;">
+              <div style="font-weight: 800; color: var(--accent-gold); font-size: 0.86rem; margin-bottom: 0.4rem;">
+                <i class="fa-solid fa-key"></i> Guarde sus Códigos de Recuperación de Emergencia (Un Solo Uso)
+              </div>
+              <p style="font-size: 0.76rem; color: var(--text-secondary); margin-bottom: 0.6rem;">
+                Si pierde su teléfono con Google Authenticator, podrá usar cualquiera de estos códigos para ingresar:
+              </p>
+              <div id="sec2FABackupCodesGrid"
+                style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.4rem; font-family: monospace; font-weight: 800; color: #fff; font-size: 0.9rem; margin-bottom: 0.6rem;">
+              </div>
+              <button onclick="copiarBackupCodes2FA()" class="btn btn-outline btn-sm" style="width: 100%; border-color: var(--accent-gold); color: var(--accent-gold);">
+                <i class="fa-solid fa-copy"></i> Copiar Todos los Códigos de Recuperación
+              </button>
+            </div>
+
+            <div style="border-top: 1px solid var(--border-color); padding-top: 1rem;">
+              <label style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-bottom: 0.35rem;">
+                Para desactivar 2FA, confirme con su contraseña actual o código de 6 dígitos:
+              </label>
+              <div style="display: flex; gap: 0.6rem;">
+                <input type="password" id="sec2FADisableConfirm" placeholder="Contraseña o código 2FA"
+                  style="flex: 1; padding: 0.55rem; border-radius: var(--radius-sm); background: var(--bg-surface-elevated); color: #fff; border: 1px solid var(--border-color);">
+                <button onclick="desactivar2FA()" class="btn btn-outline btn-sm"
+                  style="border-color: #ef4444; color: #f87171; font-weight: 700;">
+                  <i class="fa-solid fa-shield-xmark"></i> Desactivar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tarjeta 2: Auditoría de Estado 2FA por Usuario y Guía Rápida -->
+        <div style="display: flex; flex-direction: column; gap: 1.25rem;">
+          <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1.25rem;">
+            <h4 style="font-size: 1rem; font-weight: 800; color: #fff; margin-bottom: 0.85rem;">
+              <i class="fa-solid fa-users-shield" style="color: #38bdf8;"></i> Estado 2FA de Cuentas Administrativas
+            </h4>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Usuario</th>
+                  <th>Nombre / Rol</th>
+                  <th>Estado 2FA</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyUsuarios2FA">
+                <tr><td colspan="3" style="text-align:center; color: var(--text-muted); padding: 1rem;">Cargando...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1.25rem; font-size: 0.83rem; color: var(--text-secondary); line-height: 1.55;">
+            <h4 style="font-size: 0.95rem; font-weight: 800; color: var(--accent-gold); margin-bottom: 0.5rem;">
+              <i class="fa-solid fa-circle-question"></i> ¿Cómo funciona Google Authenticator?
+            </h4>
+            <ol style="padding-left: 1.2rem; margin: 0; display: flex; flex-direction: column; gap: 0.35rem;">
+              <li>Instale <strong>Google Authenticator</strong> en su teléfono (disponible en Play Store y App Store).</li>
+              <li>Pulse el botón azul <strong>"Configurar Google Authenticator"</strong> para generar su código QR único cifrado en Base32.</li>
+              <li>En la app del teléfono presione <strong>+ ➔ Escanear un código QR</strong> y apunte a la pantalla.</li>
+              <li>Digite el código de <strong>6 dígitos</strong> que cambia cada 30 segundos y confirme la activación.</li>
+              <li>En su próximo inicio de sesión, tras ingresar su usuario y clave, el sistema le pedirá el código dinámico de la app.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL VISTA PREVIA DE RESPALDO .SQL -->
+    <div id="modalPreviewSQL" class="modal-overlay">
+      <div class="modal-card" style="max-width: 820px; width: 96%; max-height: 90vh; display: flex; flex-direction: column;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.9rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.7rem;">
+          <div>
+            <h3 style="font-size: 1.15rem; font-weight: 800; color: #34d399; margin: 0;">
+              <i class="fa-solid fa-file-code"></i> <span id="previewSQLTitle">respaldo.sql</span>
+            </h3>
+            <small id="previewSQLMeta" style="color: var(--text-muted); font-size: 0.78rem;">--</small>
+          </div>
+          <button onclick="cerrarModalPreviewSQL()" style="background: none; border: none; color: var(--text-muted); font-size: 1.3rem; cursor: pointer;">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <pre id="previewSQLCode"
+          style="flex: 1; overflow: auto; background: #090d16; color: #a7f3d0; padding: 1rem; border-radius: var(--radius-sm); border: 1px solid var(--border-color); font-family: Consolas, monospace; font-size: 0.76rem; line-height: 1.45; margin-bottom: 1rem; max-height: 55vh;"></pre>
+        <div style="display: flex; gap: 0.75rem; justify-content: flex-end;">
+          <button onclick="cerrarModalPreviewSQL()" class="btn btn-outline btn-sm">Cerrar</button>
+          <a id="btnDescargarDesdePreviewSQL" href="#" class="btn btn-primary btn-sm" style="background: #059669; border-color: #059669; text-decoration: none;">
+            <i class="fa-solid fa-download"></i> Descargar Archivo .SQL Completo
+          </a>
+        </div>
+      </div>
+    </div>
+
     <!-- MODAL REGISTRAR EMPLEADO -->
     <div id="modalEmpleado" class="modal-overlay">
       <div class="modal-card">
@@ -2226,8 +2691,9 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <script src="/js/audio.js"></script>
-    <script src="/js/admin.js?v=20261116-1"></script>
-    <script src="/js/reportes30.js?v=20261116-1"></script>
+    <script src="/js/admin.js?v=20261203-1"></script>
+    <script src="/js/reportes30.js?v=20261203-1"></script>
+    <script src="/js/seguridad.js?v=20261203-1"></script>
 </body>
 
 </html>

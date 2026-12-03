@@ -153,6 +153,9 @@ function cambiarPestana(tabName, btn) {
   }
   if (tabName === 'reportes30' && typeof inicializarModuloReportes30 === 'function') inicializarModuloReportes30();
   if (tabName === 'ia') generarReporteIA();
+  if (tabName === 'bitacora' && typeof cargarBitacora === 'function') cargarBitacora();
+  if (tabName === 'backups' && typeof cargarBackupsSQL === 'function') cargarBackupsSQL();
+  if (tabName === 'seguridad2fa' && typeof cargarEstado2FA === 'function') cargarEstado2FA();
 }
 
 // ----------------- DASHBOARD & MÉTRICAS -----------------
@@ -2258,12 +2261,20 @@ async function ejecutarLoginPass() {
     });
     const data = await res.json();
 
+    if (data.success && data.requires2FA && data.tempToken) {
+      if (typeof iniciarPaso2FALogin === 'function') {
+        iniciarPaso2FALogin(data.tempToken, data.userPreview);
+      }
+      return;
+    }
+
     if (data.success && data.user) {
       if (window.AudioEngine) window.AudioEngine.playSuccessChime();
       usuarioSesion = data.user;
       sessionStorage.setItem('usuario_chivo_admin', JSON.stringify(data.user));
       aplicarDatosSesion(data.user);
       document.getElementById('loginOverlay').style.display = 'none';
+      if (typeof cargarEstado2FA === 'function') cargarEstado2FA();
     } else {
       if (errBox) {
         errBox.innerText = data.error || 'Credenciales inválidas para este rol gerencial.';
@@ -2291,12 +2302,23 @@ async function ejecutarLoginPin() {
     });
     const data = await res.json();
 
+    if (data.success && data.requires2FA && data.tempToken) {
+      pinIngresado = '';
+      const pinInput = document.getElementById('loginPinInput');
+      if (pinInput) pinInput.value = '';
+      if (typeof iniciarPaso2FALogin === 'function') {
+        iniciarPaso2FALogin(data.tempToken, data.userPreview);
+      }
+      return;
+    }
+
     if (data.success && data.user) {
       if (window.AudioEngine) window.AudioEngine.playSuccessChime();
       usuarioSesion = data.user;
       sessionStorage.setItem('usuario_chivo_admin', JSON.stringify(data.user));
       aplicarDatosSesion(data.user);
       document.getElementById('loginOverlay').style.display = 'none';
+      if (typeof cargarEstado2FA === 'function') cargarEstado2FA();
     } else {
       pinIngresado = '';
       const pinInput = document.getElementById('loginPinInput');
@@ -2320,8 +2342,21 @@ function loginDemo(u, p) {
 
 function cerrarSesionAdmin() {
   if (window.AudioEngine) window.AudioEngine.playClick();
+  if (usuarioSesion) {
+    fetch('/api/bitacora/evento', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modulo: 'AUTENTICACION',
+        accion: 'LOGOUT',
+        severidad: 'INFO',
+        detalle: `Cierre de sesión voluntario de ${usuarioSesion.nombre || usuarioSesion.usuario} (${usuarioSesion.rol || 'Gerencia'}).`
+      })
+    }).catch(() => {});
+  }
   sessionStorage.removeItem('usuario_chivo_admin');
   usuarioSesion = null;
+  if (typeof cancelarPaso2FA === 'function') cancelarPaso2FA();
   const overlay = document.getElementById('loginOverlay');
   if (overlay) overlay.style.display = 'flex';
   const errBox = document.getElementById('loginErrorMsg');
