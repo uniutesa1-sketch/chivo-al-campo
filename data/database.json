@@ -3214,11 +3214,7 @@
       "nombre": "Jeremi Santos",
       "rol": "Gerente General",
       "email": "gerencia@chivoalcampo.com.do",
-      "pin": "1234",
-      "totpEnabled": true,
-      "totpSecret": "2HEUXBTDRY2ZHYTBVLNIM762MDGGYFAO",
-      "totpFromEnv": true,
-      "totpActivadoEn": "Permanente (Cloud Run Env)"
+      "pin": "1234"
     },
     {
       "id": 2,

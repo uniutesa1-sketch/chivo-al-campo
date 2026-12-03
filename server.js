@@ -92,7 +92,20 @@ function readDB() {
 
 function writeDB(data) {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf8');
+    // Nunca persistir en database.json los secretos 2FA inyectados desde variables de entorno
+    const sanitized = {
+      ...data,
+      usuarios: Array.isArray(data.usuarios)
+        ? data.usuarios.map(u => {
+            if (u && u.totpFromEnv) {
+              const { totpEnabled, totpSecret, totpFromEnv, totpActivadoEn, ...rest } = u;
+              return rest;
+            }
+            return u;
+          })
+        : data.usuarios
+    };
+    fs.writeFileSync(DB_FILE, JSON.stringify(sanitized, null, 2), 'utf8');
   } catch (err) {
     console.error('Error escribiendo en base de datos:', err);
   }
