@@ -4554,6 +4554,20 @@
   ],
   "bitacora": [
     {
+      "id": "LOG-000012",
+      "secuencia": 12,
+      "fecha": "2026-12-03T20:26:01.232Z",
+      "usuario": "Sistema",
+      "rol": "Servidor Node.js",
+      "ip": "127.0.0.1",
+      "modulo": "SISTEMA",
+      "accion": "SERVIDOR_INICIADO",
+      "severidad": "INFO",
+      "detalle": "Servidor Chivo al Campo iniciado en puerto 3458 (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL en GitHub: pendiente configurar GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO).",
+      "metadatos": {},
+      "hashIntegridad": "A828DFC903416BDA"
+    },
+    {
       "id": "LOG-000011",
       "secuencia": 11,
       "fecha": "2026-12-03T20:02:42.005Z",
@@ -4723,6 +4737,6 @@
     "intervaloMinutos": 30,
     "retencionMaxima": 20,
     "ultimoBackup": "2026-12-03T19:50:24.011Z",
-    "proximoBackup": "2026-12-03T20:32:42.014Z"
+    "proximoBackup": "2026-12-03T20:56:01.240Z"
   }
 }

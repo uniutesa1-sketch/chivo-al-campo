@@ -570,18 +570,18 @@ async function cargarBackupsSQL() {
       : (cfg.habilitado ? 'Programado' : 'Pausado');
 
     if (elUri) {
-      elUri.innerText = cloud.bucketName
-        ? `gs://${cloud.bucketName}/${cloud.prefix || 'backups-sql/'}`
-        : 'gs://(defina GCS_BUCKET_NAME en Cloud Run)';
+      elUri.innerHTML = cloud.repo
+        ? `<a href="${cloud.repoUrl}" target="_blank" style="color:#38bdf8; text-decoration:underline;">github.com/${cloud.repo}/${cloud.folderPath} (${cloud.branch})</a>`
+        : 'github.com/(defina GITHUB_BACKUP_REPO en Cloud Run)';
     }
 
     if (badgeGCS) {
       if (cloud.conectado) {
         badgeGCS.className = 'badge badge-green';
-        badgeGCS.innerHTML = `<i class="fa-solid fa-cloud-check"></i> GCS Conectado: ${cloud.bucketName}`;
+        badgeGCS.innerHTML = `<i class="fa-brands fa-github"></i> GitHub Conectado: ${cloud.repo}`;
       } else {
         badgeGCS.className = 'badge badge-gold';
-        badgeGCS.innerHTML = '<i class="fa-solid fa-cloud-exclamation"></i> GCS Pendiente de Configurar';
+        badgeGCS.innerHTML = '<i class="fa-brands fa-github"></i> GitHub Pendiente de Configurar';
       }
     }
 
@@ -589,9 +589,9 @@ async function cargarBackupsSQL() {
       if (!cloud.conectado) {
         alertaGCS.style.display = 'block';
         alertaGCS.innerHTML = `
-          <strong><i class="fa-solid fa-triangle-exclamation"></i> Almacenamiento Solo Nube (Google Cloud Storage):</strong><br>
-          ${cloud.error || 'Defina la variable de entorno <code>GCS_BUCKET_NAME</code> en su servicio de Google Cloud Run.'}<br>
-          <span style="color:#cbd5e1;">Este módulo no guarda copias en el disco local del contenedor. Cree un bucket en Google Cloud Storage y asigne <code>GCS_BUCKET_NAME=chivo-al-campo-backups</code> en Cloud Run.</span>
+          <strong><i class="fa-brands fa-github"></i> Almacenamiento Solo Nube en GitHub:</strong><br>
+          ${cloud.error || 'Defina las variables de entorno <code>GITHUB_BACKUP_TOKEN</code> y <code>GITHUB_BACKUP_REPO</code> en Google Cloud Run o .env.'}<br>
+          <span style="color:#cbd5e1;">Este módulo no guarda copias en el disco local. Cree un repositorio dedicado (ej: <code>uniutesa1-sketch/chivo-al-campo-backups</code>), genere un Personal Access Token con permiso <code>Contents: Read and write</code> y agréguelo en Cloud Run.</span>
         `;
       } else {
         alertaGCS.style.display = 'none';
@@ -610,25 +610,25 @@ function renderizarTablaBackupsSQL(archivos, cloud = {}) {
 
   if (!archivos.length) {
     const msg = cloud.conectado
-      ? 'El Bucket en Google Cloud Storage aún no tiene respaldos .SQL. Pulse "Subir Backup .SQL a la Nube".'
-      : 'Configure la variable GCS_BUCKET_NAME en Google Cloud Run para comenzar a alojar sus respaldos .SQL en la nube.';
+      ? 'El repositorio en GitHub aún no tiene archivos .SQL en esta carpeta. Pulse "Subir Backup .SQL a GitHub".'
+      : 'Configure las variables GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO en Cloud Run para comenzar a alojar sus respaldos .SQL en GitHub.';
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 2rem; color: var(--text-muted);">${msg}</td></tr>`;
     return;
   }
 
   tbody.innerHTML = archivos.map(a => {
     const fechaFmt = new Date(a.fecha).toLocaleString('es-DO');
-    let tipoBadge = '<span class="badge badge-green">AUTOMÁTICO (GCS)</span>';
-    if (a.tipo === 'MANUAL') tipoBadge = '<span class="badge badge-gold">MANUAL (GCS)</span>';
-    else if (a.tipo === 'PRE-PURGA') tipoBadge = '<span class="badge badge-red">PRE-PURGA (GCS)</span>';
+    let tipoBadge = '<span class="badge badge-green">AUTOMÁTICO (GITHUB)</span>';
+    if (a.tipo === 'MANUAL') tipoBadge = '<span class="badge badge-gold">MANUAL (GITHUB)</span>';
+    else if (a.tipo === 'PRE-PURGA') tipoBadge = '<span class="badge badge-red">PRE-PURGA (GITHUB)</span>';
 
     return `
       <tr>
         <td>
           <div style="font-family: monospace; font-weight: 700; color: #34d399;">
-            <i class="fa-solid fa-cloud" style="margin-right: 0.4rem;"></i>${a.filename}
+            <i class="fa-brands fa-github" style="margin-right: 0.4rem;"></i>${a.filename}
           </div>
-          <div style="font-family: monospace; font-size: 0.7rem; color: var(--text-muted);">${a.gcsUri || ''}</div>
+          ${a.githubUrl ? `<a href="${a.githubUrl}" target="_blank" style="font-size: 0.72rem; color: #38bdf8; text-decoration: none;"><i class="fa-solid fa-arrow-up-right-from-square"></i> Abrir en GitHub</a>` : ''}
         </td>
         <td>${tipoBadge}</td>
         <td style="color: var(--text-secondary); font-size: 0.82rem;">${fechaFmt}</td>

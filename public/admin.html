@@ -1851,19 +1851,19 @@
         style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.4rem;">
         <div>
           <h3 style="font-size: 1.35rem; font-weight: 800; color: #fff;">
-            <i class="fa-solid fa-cloud-arrow-up" style="color: #34d399;"></i> Centro de Auto-Backup .SQL en la Nube (Google Cloud Storage)
+            <i class="fa-brands fa-github" style="color: #34d399;"></i> Centro de Auto-Backup .SQL en la Nube (GitHub)
           </h3>
           <p style="color: var(--text-muted); font-size: 0.85rem;">
-            Almacenamiento <strong>100% en la nube (Solo GCS, cero archivos en disco local)</strong> con dumps .SQL completos (DDL + DML + SHA-256).
+            Almacenamiento <strong>100% en GitHub (Solo Nube, cero archivos en disco local)</strong> con dumps .SQL completos (DDL + DML + SHA-256).
           </p>
         </div>
         <div style="display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center;">
           <span id="badgeEstadoGCS" class="badge badge-gold" style="font-size: 0.8rem; padding: 0.45rem 0.8rem;">
-            <i class="fa-solid fa-cloud"></i> Verificando Google Cloud Storage...
+            <i class="fa-brands fa-github"></i> Verificando GitHub...
           </span>
           <button id="btnEjecutarBackupAhora" onclick="ejecutarBackupSQLManual()" class="btn btn-primary"
             style="background: #059669; border-color: #059669; font-weight: 800;">
-            <i class="fa-solid fa-cloud-arrow-up"></i> Subir Backup .SQL a la Nube
+            <i class="fa-brands fa-github"></i> Subir Backup .SQL a GitHub
           </button>
           <button onclick="cargarBackupsSQL()" class="btn btn-outline btn-sm">
             <i class="fa-solid fa-rotate"></i> Refrescar
@@ -1871,7 +1871,7 @@
         </div>
       </div>
 
-      <!-- Alerta de configuración si falta GCS_BUCKET_NAME -->
+      <!-- Alerta de configuración si falta GITHUB_BACKUP_TOKEN / GITHUB_BACKUP_REPO -->
       <div id="alertaConfigGCS"
         style="display: none; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); border-radius: var(--radius-md); padding: 1rem 1.2rem; margin-bottom: 1.25rem; color: #fde68a; font-size: 0.84rem; line-height: 1.5;">
       </div>
@@ -1920,11 +1920,11 @@
 
         <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 1.25rem; display: flex; flex-direction: column; justify-content: space-between;">
           <h4 style="font-size: 1rem; font-weight: 800; color: #fff; margin-bottom: 0.8rem; display: flex; align-items: center; gap: 0.5rem;">
-            <i class="fa-solid fa-cloud" style="color: #38bdf8;"></i> Estado del Bucket en Google Cloud Storage
+            <i class="fa-brands fa-github" style="color: #38bdf8;"></i> Estado del Repositorio de Backups en GitHub
           </h4>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; font-size: 0.85rem;">
             <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
-              <div style="font-size: 0.72rem; color: var(--text-muted);">ARCHIVOS .SQL EN LA NUBE</div>
+              <div style="font-size: 0.72rem; color: var(--text-muted);">ARCHIVOS .SQL EN GITHUB</div>
               <div style="font-size: 1.4rem; font-weight: 800; color: #34d399;" id="statBackupCount">0</div>
             </div>
             <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
@@ -1932,7 +1932,7 @@
               <div style="font-size: 1.4rem; font-weight: 800; color: var(--accent-gold);">13 Tablas</div>
             </div>
             <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
-              <div style="font-size: 0.72rem; color: var(--text-muted);">ÚLTIMO BACKUP CLOUD</div>
+              <div style="font-size: 0.72rem; color: var(--text-muted);">ÚLTIMO BACKUP GITHUB</div>
               <div style="font-size: 0.8rem; font-weight: 700; color: #fff; margin-top: 2px;" id="statBackupUltimo">--</div>
             </div>
             <div style="background: var(--bg-surface-elevated); padding: 0.75rem; border-radius: var(--radius-sm);">
@@ -1941,7 +1941,7 @@
             </div>
           </div>
           <div style="margin-top: 0.75rem; font-size: 0.76rem; color: var(--text-muted);">
-            <i class="fa-solid fa-cloud-check" style="color: #34d399;"></i> Destino exclusivo: <code id="statBackupBucketUri">gs://(configurar GCS_BUCKET_NAME)</code> • Cero almacenamiento en disco local.
+            <i class="fa-brands fa-github" style="color: #34d399;"></i> Repositorio destino: <code id="statBackupBucketUri">github.com/(configurar GITHUB_BACKUP_REPO)</code> • Cero almacenamiento local.
           </div>
         </div>
       </div>

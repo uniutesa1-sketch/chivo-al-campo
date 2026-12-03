@@ -124,13 +124,13 @@ function getBackupConfig(db) {
   };
 }
 
-async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Cloud Scheduler') {
+async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup GitHub Scheduler') {
   try {
     const cloudCfg = sqlBackupService.getCloudConfig();
     if (!cloudCfg.configured) {
       return {
         ok: false,
-        error: 'Google Cloud Storage no configurado (defina la variable GCS_BUCKET_NAME en Cloud Run o .env).'
+        error: 'GitHub Backup no configurado (defina GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO en Cloud Run o .env).'
       };
     }
 
@@ -153,14 +153,15 @@ async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = '
     logAudit({
       db,
       usuario: generadoPor,
-      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático (Cloud)' : 'Gerencia',
+      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático (GitHub)' : 'Gerencia',
       modulo: 'BACKUP_SQL',
-      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO_CLOUD' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA_CLOUD' : 'BACKUP_SQL_MANUAL_CLOUD'),
+      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO_GITHUB' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA_GITHUB' : 'BACKUP_SQL_MANUAL_GITHUB'),
       severidad: 'EXITO',
-      detalle: `Respaldo SQL alojado en Google Cloud Storage: ${resultado.gcsUri} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
+      detalle: `Respaldo SQL subido a GitHub (${resultado.repo} • ${resultado.branch}): ${resultado.filename} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
       metadatos: {
         filename: resultado.filename,
-        gcsUri: resultado.gcsUri,
+        githubUrl: resultado.githubUrl,
+        repo: resultado.repo,
         sizeKB: resultado.sizeKB,
         sha256: resultado.sha256,
         tipo
@@ -171,14 +172,14 @@ async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = '
     io.emit('backup_sql_creado', { backup: resultado, config: db.backupConfig });
     return { ok: true, backup: resultado };
   } catch (err) {
-    console.error('Error ejecutando Auto-Backup .SQL en Google Cloud Storage:', err.message);
+    console.error('Error ejecutando Auto-Backup .SQL en GitHub:', err.message);
     logAudit({
       usuario: generadoPor,
-      rol: 'Sistema Cloud',
+      rol: 'Sistema GitHub Cloud',
       modulo: 'BACKUP_SQL',
-      accion: 'BACKUP_SQL_CLOUD_ERROR',
+      accion: 'BACKUP_SQL_GITHUB_ERROR',
       severidad: 'ADVERTENCIA',
-      detalle: `No se pudo subir el respaldo .SQL a Google Cloud Storage: ${err.message}`
+      detalle: `No se pudo subir el respaldo .SQL a GitHub: ${err.message}`
     });
     return { ok: false, error: err.message };
   }
@@ -2883,7 +2884,7 @@ app.post('/api/bitacora/evento', (req, res) => {
 });
 
 // =========================================================
-// MÓDULO DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GOOGLE CLOUD STORAGE)
+// MÓDULO DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GITHUB REST API)
 // =========================================================
 app.get('/api/backups', async (req, res) => {
   const db = readDB();
@@ -2922,13 +2923,13 @@ app.post('/api/backups/ejecutar', async (req, res) => {
   const resBackup = await ejecutarAutoBackupProgramado('MANUAL', actor);
   if (!resBackup || !resBackup.ok) {
     return res.status(503).json({
-      error: (resBackup && resBackup.error) || 'No se pudo subir el respaldo .SQL a Google Cloud Storage.'
+      error: (resBackup && resBackup.error) || 'No se pudo subir el respaldo .SQL a GitHub.'
     });
   }
   const archivos = await sqlBackupService.listSqlBackups().catch(() => []);
   res.json({
     success: true,
-    mensaje: `Respaldo SQL guardado en la nube: ${resBackup.backup.gcsUri} (${resBackup.backup.sizeKB} KB)`,
+    mensaje: `Respaldo SQL guardado en GitHub (${resBackup.backup.repo}): ${resBackup.backup.filename} (${resBackup.backup.sizeKB} KB)`,
     backup: resBackup.backup,
     archivos
   });
@@ -2953,7 +2954,7 @@ app.post('/api/backups/config', (req, res) => {
     modulo: 'BACKUP_SQL',
     accion: 'BACKUP_CONFIG_ACTUALIZADA',
     severidad: 'INFO',
-    detalle: `Auto-Backup .SQL (Solo Nube GCS) ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Frecuencia: cada ${nuevaCfg.intervaloMinutos} min • Retención máx: ${nuevaCfg.retencionMaxima} archivos.`,
+    detalle: `Auto-Backup .SQL (Solo Nube GitHub) ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Frecuencia: cada ${nuevaCfg.intervaloMinutos} min • Retención máx: ${nuevaCfg.retencionMaxima} archivos.`,
     metadatos: nuevaCfg
   });
   writeDB(db);
@@ -2963,7 +2964,7 @@ app.post('/api/backups/config', (req, res) => {
   res.json({
     success: true,
     config: getBackupConfig(dbRefrescada),
-    mensaje: 'Configuración de Auto-Backup .SQL en la nube actualizada y reprogramada.'
+    mensaje: 'Configuración de Auto-Backup .SQL en GitHub actualizada y reprogramada.'
   });
 });
 
@@ -2971,7 +2972,7 @@ app.get('/api/backups/descargar/:filename', async (req, res) => {
   try {
     const fileData = await sqlBackupService.readSqlBackupContent(req.params.filename);
     if (!fileData) {
-      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Cloud Storage.' });
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en GitHub.' });
     }
 
     logAudit({
@@ -2979,8 +2980,8 @@ app.get('/api/backups/descargar/:filename', async (req, res) => {
       modulo: 'BACKUP_SQL',
       accion: 'BACKUP_SQL_DESCARGADO',
       severidad: 'INFO',
-      detalle: `Descarga desde la nube del respaldo SQL: ${fileData.gcsUri}.`,
-      metadatos: { filename: fileData.safeName, gcsUri: fileData.gcsUri }
+      detalle: `Descarga desde GitHub del respaldo SQL: ${fileData.safeName}.`,
+      metadatos: { filename: fileData.safeName, githubUrl: fileData.githubUrl }
     });
 
     res.setHeader('Content-Type', 'application/sql; charset=utf-8');
@@ -2995,12 +2996,12 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
   try {
     const fileData = await sqlBackupService.readSqlBackupContent(req.params.filename);
     if (!fileData) {
-      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Cloud Storage.' });
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en GitHub.' });
     }
     const lineas = fileData.content.split('\n');
     res.json({
       filename: fileData.safeName,
-      gcsUri: fileData.gcsUri,
+      githubUrl: fileData.githubUrl,
       totalLineas: lineas.length,
       preview: lineas.slice(0, 220).join('\n'),
       truncado: lineas.length > 220
@@ -3014,14 +3015,14 @@ app.delete('/api/backups/:filename', async (req, res) => {
   try {
     const deletedName = await sqlBackupService.deleteSqlBackup(req.params.filename);
     if (!deletedName) {
-      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Cloud Storage.' });
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en GitHub.' });
     }
     logAudit({
       req,
       modulo: 'BACKUP_SQL',
       accion: 'BACKUP_SQL_ELIMINADO',
       severidad: 'ADVERTENCIA',
-      detalle: `Respaldo SQL eliminado del Bucket de Google Cloud Storage: ${deletedName}.`,
+      detalle: `Respaldo SQL eliminado del repositorio de GitHub: ${deletedName}.`,
       metadatos: { filename: deletedName }
     });
     const archivos = await sqlBackupService.listSqlBackups().catch(() => []);
@@ -3199,7 +3200,7 @@ server.listen(PORT, '0.0.0.0', async () => {
   const netInfo = getNetworkInfo();
   const cloudCfg = sqlBackupService.getCloudConfig();
 
-  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado en Google Cloud Storage (Solo Nube)
+  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado en GitHub (Solo Nube)
   const dbInit = readDB();
   logAudit({
     db: dbInit,
@@ -3208,7 +3209,7 @@ server.listen(PORT, '0.0.0.0', async () => {
     modulo: 'SISTEMA',
     accion: 'SERVIDOR_INICIADO',
     severidad: 'INFO',
-    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL Solo Nube GCS: ${cloudCfg.configured ? `gs://${cloudCfg.bucketName}` : 'pendiente de GCS_BUCKET_NAME'}).`
+    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL en GitHub: ${cloudCfg.configured ? `${cloudCfg.repo}/${cloudCfg.folderPath}` : 'pendiente configurar GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO'}).`
   });
   writeDB(dbInit);
 
@@ -3217,10 +3218,10 @@ server.listen(PORT, '0.0.0.0', async () => {
     try {
       const existentes = await sqlBackupService.listSqlBackups();
       if (existentes.length === 0) {
-        await ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial Cloud Run');
+        await ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial del Servidor');
       }
     } catch (e) {
-      console.warn('⚠️ Aviso Auto-Backup GCS al iniciar:', e.message);
+      console.warn('⚠️ Aviso Auto-Backup GitHub al iniciar:', e.message);
     }
   }
 
@@ -3233,7 +3234,7 @@ server.listen(PORT, '0.0.0.0', async () => {
   console.log(`🍳 PGM_COCINA (KDS):       http://${netInfo.primaryIP}:${PORT}/cocina.html`);
   console.log(`💼 PGM_ADMIN (Gerencia):   http://${netInfo.primaryIP}:${PORT}/admin.html`);
   console.log(`🔐 Seguridad:              2FA Google Authenticator + Bitácora SHA-256`);
-  console.log(`☁️  Auto-Backup .SQL:      ${cloudCfg.configured ? `Google Cloud Storage (gs://${cloudCfg.bucketName}/${cloudCfg.prefix})` : 'Pendiente configurar GCS_BUCKET_NAME'}`);
+  console.log(`☁️  Auto-Backup .SQL:      ${cloudCfg.configured ? `GitHub (${cloudCfg.repo} • rama ${cloudCfg.branch} / ${cloudCfg.folderPath})` : 'Pendiente configurar GITHUB_BACKUP_TOKEN y GITHUB_BACKUP_REPO'}`);
   if (netInfo.allIPs.length > 1) {
     console.log(`🌐 Interfaces de red:     ${netInfo.allIPs.map(i => `${i.name}: ${i.ip}`).join(' | ')}`);
   }

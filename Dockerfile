@@ -22,7 +22,7 @@ RUN npm install --omit=dev && npm cache clean --force
 # 5. Copiar el código fuente y los recursos estáticos
 COPY . .
 
-# 6. Crear directorio de datos si no existe y asegurar permisos de escritura (backups .SQL van 100% a Google Cloud Storage)
+# 6. Crear directorio de datos si no existe y asegurar permisos de escritura (backups .SQL van 100% a GitHub)
 RUN mkdir -p data && chmod -R 777 data
 
 # 7. Variables de entorno por defecto (Cloud Run inyectará PORT=8080 dinámicamente)
