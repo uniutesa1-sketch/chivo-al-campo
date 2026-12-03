@@ -4554,6 +4554,20 @@
   ],
   "bitacora": [
     {
+      "id": "LOG-000011",
+      "secuencia": 11,
+      "fecha": "2026-12-03T20:02:42.005Z",
+      "usuario": "Sistema",
+      "rol": "Servidor Node.js",
+      "ip": "127.0.0.1",
+      "modulo": "SISTEMA",
+      "accion": "SERVIDOR_INICIADO",
+      "severidad": "INFO",
+      "detalle": "Servidor Chivo al Campo iniciado en puerto 3457 (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL Solo Nube GCS: pendiente de GCS_BUCKET_NAME).",
+      "metadatos": {},
+      "hashIntegridad": "38E1B3FCB26B768F"
+    },
+    {
       "id": "LOG-000010",
       "secuencia": 10,
       "fecha": "2026-12-03T19:50:24.017Z",
@@ -4709,6 +4723,6 @@
     "intervaloMinutos": 30,
     "retencionMaxima": 20,
     "ultimoBackup": "2026-12-03T19:50:24.011Z",
-    "proximoBackup": "2026-12-03T20:20:24.017Z"
+    "proximoBackup": "2026-12-03T20:32:42.014Z"
   }
 }

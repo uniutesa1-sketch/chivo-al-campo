@@ -543,6 +543,7 @@ async function cargarBackupsSQL() {
     const res = await fetch('/api/backups');
     const data = await res.json();
     const cfg = data.config || {};
+    const cloud = data.cloud || {};
 
     const selEstado = document.getElementById('backupConfigEstado');
     const selInt = document.getElementById('backupConfigIntervalo');
@@ -558,6 +559,9 @@ async function cargarBackupsSQL() {
     const elCount = document.getElementById('statBackupCount');
     const elUlt = document.getElementById('statBackupUltimo');
     const elProx = document.getElementById('statBackupProximo');
+    const elUri = document.getElementById('statBackupBucketUri');
+    const badgeGCS = document.getElementById('badgeEstadoGCS');
+    const alertaGCS = document.getElementById('alertaConfigGCS');
 
     if (elCount) elCount.innerText = data.totalBackups || 0;
     if (elUlt) elUlt.innerText = cfg.ultimoBackup ? new Date(cfg.ultimoBackup).toLocaleString('es-DO') : 'Sin respaldos';
@@ -565,31 +569,66 @@ async function cargarBackupsSQL() {
       ? new Date(cfg.proximoBackup).toLocaleString('es-DO')
       : (cfg.habilitado ? 'Programado' : 'Pausado');
 
-    renderizarTablaBackupsSQL(data.archivos || []);
+    if (elUri) {
+      elUri.innerText = cloud.bucketName
+        ? `gs://${cloud.bucketName}/${cloud.prefix || 'backups-sql/'}`
+        : 'gs://(defina GCS_BUCKET_NAME en Cloud Run)';
+    }
+
+    if (badgeGCS) {
+      if (cloud.conectado) {
+        badgeGCS.className = 'badge badge-green';
+        badgeGCS.innerHTML = `<i class="fa-solid fa-cloud-check"></i> GCS Conectado: ${cloud.bucketName}`;
+      } else {
+        badgeGCS.className = 'badge badge-gold';
+        badgeGCS.innerHTML = '<i class="fa-solid fa-cloud-exclamation"></i> GCS Pendiente de Configurar';
+      }
+    }
+
+    if (alertaGCS) {
+      if (!cloud.conectado) {
+        alertaGCS.style.display = 'block';
+        alertaGCS.innerHTML = `
+          <strong><i class="fa-solid fa-triangle-exclamation"></i> Almacenamiento Solo Nube (Google Cloud Storage):</strong><br>
+          ${cloud.error || 'Defina la variable de entorno <code>GCS_BUCKET_NAME</code> en su servicio de Google Cloud Run.'}<br>
+          <span style="color:#cbd5e1;">Este módulo no guarda copias en el disco local del contenedor. Cree un bucket en Google Cloud Storage y asigne <code>GCS_BUCKET_NAME=chivo-al-campo-backups</code> en Cloud Run.</span>
+        `;
+      } else {
+        alertaGCS.style.display = 'none';
+      }
+    }
+
+    renderizarTablaBackupsSQL(data.archivos || [], cloud);
   } catch (err) {
     console.error('Error cargando backups SQL:', err);
   }
 }
 
-function renderizarTablaBackupsSQL(archivos) {
+function renderizarTablaBackupsSQL(archivos, cloud = {}) {
   const tbody = document.getElementById('tbodyBackupsSQL');
   if (!tbody) return;
 
   if (!archivos.length) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 2rem; color: var(--text-muted);">Aún no hay archivos .SQL generados. Pulse "Generar Backup .SQL Ahora".</td></tr>`;
+    const msg = cloud.conectado
+      ? 'El Bucket en Google Cloud Storage aún no tiene respaldos .SQL. Pulse "Subir Backup .SQL a la Nube".'
+      : 'Configure la variable GCS_BUCKET_NAME en Google Cloud Run para comenzar a alojar sus respaldos .SQL en la nube.';
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 2rem; color: var(--text-muted);">${msg}</td></tr>`;
     return;
   }
 
   tbody.innerHTML = archivos.map(a => {
     const fechaFmt = new Date(a.fecha).toLocaleString('es-DO');
-    let tipoBadge = '<span class="badge badge-green">AUTOMÁTICO</span>';
-    if (a.tipo === 'MANUAL') tipoBadge = '<span class="badge badge-gold">MANUAL</span>';
-    else if (a.tipo === 'PRE-PURGA') tipoBadge = '<span class="badge badge-red">PRE-PURGA</span>';
+    let tipoBadge = '<span class="badge badge-green">AUTOMÁTICO (GCS)</span>';
+    if (a.tipo === 'MANUAL') tipoBadge = '<span class="badge badge-gold">MANUAL (GCS)</span>';
+    else if (a.tipo === 'PRE-PURGA') tipoBadge = '<span class="badge badge-red">PRE-PURGA (GCS)</span>';
 
     return `
       <tr>
-        <td style="font-family: monospace; font-weight: 700; color: #34d399;">
-          <i class="fa-solid fa-file-code" style="margin-right: 0.4rem;"></i>${a.filename}
+        <td>
+          <div style="font-family: monospace; font-weight: 700; color: #34d399;">
+            <i class="fa-solid fa-cloud" style="margin-right: 0.4rem;"></i>${a.filename}
+          </div>
+          <div style="font-family: monospace; font-size: 0.7rem; color: var(--text-muted);">${a.gcsUri || ''}</div>
         </td>
         <td>${tipoBadge}</td>
         <td style="color: var(--text-secondary); font-size: 0.82rem;">${fechaFmt}</td>

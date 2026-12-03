@@ -124,11 +124,19 @@ function getBackupConfig(db) {
   };
 }
 
-function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Scheduler') {
+async function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Cloud Scheduler') {
   try {
+    const cloudCfg = sqlBackupService.getCloudConfig();
+    if (!cloudCfg.configured) {
+      return {
+        ok: false,
+        error: 'Google Cloud Storage no configurado (defina la variable GCS_BUCKET_NAME en Cloud Run o .env).'
+      };
+    }
+
     const db = readDB();
     const cfg = getBackupConfig(db);
-    const resultado = sqlBackupService.executeSqlBackup(db, {
+    const resultado = await sqlBackupService.executeSqlBackup(db, {
       tipo,
       generadoPor,
       retencionMaxima: cfg.retencionMaxima
@@ -145,13 +153,14 @@ function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-B
     logAudit({
       db,
       usuario: generadoPor,
-      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático' : 'Gerencia',
+      rol: tipo === 'AUTOMATICO' ? 'Sistema Automático (Cloud)' : 'Gerencia',
       modulo: 'BACKUP_SQL',
-      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA' : 'BACKUP_SQL_MANUAL'),
+      accion: tipo === 'AUTOMATICO' ? 'BACKUP_SQL_AUTO_CLOUD' : (tipo === 'PRE-PURGA' ? 'BACKUP_SQL_PREPURGA_CLOUD' : 'BACKUP_SQL_MANUAL_CLOUD'),
       severidad: 'EXITO',
-      detalle: `Respaldo SQL generado: ${resultado.filename} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
+      detalle: `Respaldo SQL alojado en Google Cloud Storage: ${resultado.gcsUri} (${resultado.sizeKB} KB, ${resultado.totalTablas} tablas, ${resultado.totalRegistros} registros).`,
       metadatos: {
         filename: resultado.filename,
+        gcsUri: resultado.gcsUri,
         sizeKB: resultado.sizeKB,
         sha256: resultado.sha256,
         tipo
@@ -160,10 +169,18 @@ function ejecutarAutoBackupProgramado(tipo = 'AUTOMATICO', generadoPor = 'Auto-B
 
     writeDB(db);
     io.emit('backup_sql_creado', { backup: resultado, config: db.backupConfig });
-    return resultado;
+    return { ok: true, backup: resultado };
   } catch (err) {
-    console.error('Error ejecutando Auto-Backup .SQL:', err);
-    return null;
+    console.error('Error ejecutando Auto-Backup .SQL en Google Cloud Storage:', err.message);
+    logAudit({
+      usuario: generadoPor,
+      rol: 'Sistema Cloud',
+      modulo: 'BACKUP_SQL',
+      accion: 'BACKUP_SQL_CLOUD_ERROR',
+      severidad: 'ADVERTENCIA',
+      detalle: `No se pudo subir el respaldo .SQL a Google Cloud Storage: ${err.message}`
+    });
+    return { ok: false, error: err.message };
   }
 }
 
@@ -190,7 +207,7 @@ function reprogramarAutoBackup() {
   writeDB(db);
 
   autoBackupTimer = setInterval(() => {
-    ejecutarAutoBackupProgramado('AUTOMATICO', 'Auto-Backup Scheduler');
+    ejecutarAutoBackupProgramado('AUTOMATICO', 'Auto-Backup Cloud Scheduler').catch(() => {});
   }, ms);
 
   // No impedir cierre limpio del proceso
@@ -2337,8 +2354,8 @@ app.post('/api/inventario/ajuste', (req, res) => {
   res.json({ success: true, item, movimiento: mov });
 });
 
-// ----------------- PURGA Y REINICIO DE FACTURAS (CON AUTO-BACKUP .SQL PREVENTIVO) -----------------
-app.post('/api/sistema/reiniciar-facturas', (req, res) => {
+// ----------------- PURGA Y REINICIO DE FACTURAS (CON AUTO-BACKUP .SQL PREVENTIVO EN LA NUBE) -----------------
+app.post('/api/sistema/reiniciar-facturas', async (req, res) => {
   const { pin } = req.body;
   const db = readDB();
 
@@ -2356,8 +2373,9 @@ app.post('/api/sistema/reiniciar-facturas', (req, res) => {
     return res.status(403).json({ error: 'PIN de autorización gerencial incorrecto.' });
   }
 
-  // Generar Auto-Backup preventivo .SQL antes de purgar datos fiscales
-  const backupPreventivo = ejecutarAutoBackupProgramado('PRE-PURGA', 'Respaldo Preventivo Pre-Purga');
+  // Generar Auto-Backup preventivo .SQL en Google Cloud Storage antes de purgar datos fiscales
+  const resBackup = await ejecutarAutoBackupProgramado('PRE-PURGA', 'Respaldo Preventivo Pre-Purga');
+  const backupPreventivo = resBackup && resBackup.ok ? resBackup.backup : null;
 
   const dbActual = readDB();
   // 1. Vaciar facturas
@@ -2865,30 +2883,54 @@ app.post('/api/bitacora/evento', (req, res) => {
 });
 
 // =========================================================
-// MÓDULO DE AUTO-BACKUP .SQL PROGRAMADO Y DESCARGA
+// MÓDULO DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GOOGLE CLOUD STORAGE)
 // =========================================================
-app.get('/api/backups', (req, res) => {
+app.get('/api/backups', async (req, res) => {
   const db = readDB();
   const config = getBackupConfig(db);
-  const archivos = sqlBackupService.listSqlBackups();
-  res.json({
-    config,
-    totalBackups: archivos.length,
-    archivos
-  });
+  const cloud = await sqlBackupService.getCloudStorageStatus();
+
+  if (!cloud.conectado) {
+    return res.json({
+      cloud,
+      config,
+      totalBackups: 0,
+      archivos: []
+    });
+  }
+
+  try {
+    const archivos = await sqlBackupService.listSqlBackups();
+    res.json({
+      cloud,
+      config,
+      totalBackups: archivos.length,
+      archivos
+    });
+  } catch (err) {
+    res.status(500).json({
+      cloud: { ...cloud, conectado: false, error: err.message },
+      config,
+      totalBackups: 0,
+      archivos: []
+    });
+  }
 });
 
-app.post('/api/backups/ejecutar', (req, res) => {
+app.post('/api/backups/ejecutar', async (req, res) => {
   const actor = req.headers['x-audit-user'] ? decodeURIComponent(req.headers['x-audit-user']) : 'Gerencia';
-  const resultado = ejecutarAutoBackupProgramado('MANUAL', actor);
-  if (!resultado) {
-    return res.status(500).json({ error: 'No se pudo generar el respaldo .SQL.' });
+  const resBackup = await ejecutarAutoBackupProgramado('MANUAL', actor);
+  if (!resBackup || !resBackup.ok) {
+    return res.status(503).json({
+      error: (resBackup && resBackup.error) || 'No se pudo subir el respaldo .SQL a Google Cloud Storage.'
+    });
   }
+  const archivos = await sqlBackupService.listSqlBackups().catch(() => []);
   res.json({
     success: true,
-    mensaje: `Respaldo SQL generado con éxito: ${resultado.filename} (${resultado.sizeKB} KB)`,
-    backup: resultado,
-    archivos: sqlBackupService.listSqlBackups()
+    mensaje: `Respaldo SQL guardado en la nube: ${resBackup.backup.gcsUri} (${resBackup.backup.sizeKB} KB)`,
+    backup: resBackup.backup,
+    archivos
   });
 });
 
@@ -2911,7 +2953,7 @@ app.post('/api/backups/config', (req, res) => {
     modulo: 'BACKUP_SQL',
     accion: 'BACKUP_CONFIG_ACTUALIZADA',
     severidad: 'INFO',
-    detalle: `Auto-Backup .SQL ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Frecuencia: cada ${nuevaCfg.intervaloMinutos} min • Retención máx: ${nuevaCfg.retencionMaxima} archivos.`,
+    detalle: `Auto-Backup .SQL (Solo Nube GCS) ${nuevaCfg.habilitado ? 'ACTIVO' : 'PAUSADO'} • Frecuencia: cada ${nuevaCfg.intervaloMinutos} min • Retención máx: ${nuevaCfg.retencionMaxima} archivos.`,
     metadatos: nuevaCfg
   });
   writeDB(db);
@@ -2921,60 +2963,72 @@ app.post('/api/backups/config', (req, res) => {
   res.json({
     success: true,
     config: getBackupConfig(dbRefrescada),
-    mensaje: 'Configuración de Auto-Backup .SQL actualizada y reprogramada.'
+    mensaje: 'Configuración de Auto-Backup .SQL en la nube actualizada y reprogramada.'
   });
 });
 
-app.get('/api/backups/descargar/:filename', (req, res) => {
-  const resolved = sqlBackupService.resolveBackupFilePath(req.params.filename);
-  if (!resolved) {
-    return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado.' });
+app.get('/api/backups/descargar/:filename', async (req, res) => {
+  try {
+    const fileData = await sqlBackupService.readSqlBackupContent(req.params.filename);
+    if (!fileData) {
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Cloud Storage.' });
+    }
+
+    logAudit({
+      req,
+      modulo: 'BACKUP_SQL',
+      accion: 'BACKUP_SQL_DESCARGADO',
+      severidad: 'INFO',
+      detalle: `Descarga desde la nube del respaldo SQL: ${fileData.gcsUri}.`,
+      metadatos: { filename: fileData.safeName, gcsUri: fileData.gcsUri }
+    });
+
+    res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileData.safeName}"`);
+    res.send(fileData.content);
+  } catch (err) {
+    res.status(503).json({ error: err.message });
   }
-
-  logAudit({
-    req,
-    modulo: 'BACKUP_SQL',
-    accion: 'BACKUP_SQL_DESCARGADO',
-    severidad: 'INFO',
-    detalle: `Descarga del archivo de respaldo SQL: ${resolved.safeName}.`,
-    metadatos: { filename: resolved.safeName }
-  });
-
-  res.setHeader('Content-Type', 'application/sql; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${resolved.safeName}"`);
-  res.sendFile(resolved.fullPath);
 });
 
-app.get('/api/backups/preview/:filename', (req, res) => {
-  const resolved = sqlBackupService.resolveBackupFilePath(req.params.filename);
-  if (!resolved) {
-    return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado.' });
+app.get('/api/backups/preview/:filename', async (req, res) => {
+  try {
+    const fileData = await sqlBackupService.readSqlBackupContent(req.params.filename);
+    if (!fileData) {
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Cloud Storage.' });
+    }
+    const lineas = fileData.content.split('\n');
+    res.json({
+      filename: fileData.safeName,
+      gcsUri: fileData.gcsUri,
+      totalLineas: lineas.length,
+      preview: lineas.slice(0, 220).join('\n'),
+      truncado: lineas.length > 220
+    });
+  } catch (err) {
+    res.status(503).json({ error: err.message });
   }
-  const contenido = fs.readFileSync(resolved.fullPath, 'utf8');
-  const lineas = contenido.split('\n');
-  res.json({
-    filename: resolved.safeName,
-    totalLineas: lineas.length,
-    preview: lineas.slice(0, 220).join('\n'),
-    truncado: lineas.length > 220
-  });
 });
 
-app.delete('/api/backups/:filename', (req, res) => {
-  const resolved = sqlBackupService.resolveBackupFilePath(req.params.filename);
-  if (!resolved) {
-    return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado.' });
+app.delete('/api/backups/:filename', async (req, res) => {
+  try {
+    const deletedName = await sqlBackupService.deleteSqlBackup(req.params.filename);
+    if (!deletedName) {
+      return res.status(404).json({ error: 'Archivo de respaldo .SQL no encontrado en Google Cloud Storage.' });
+    }
+    logAudit({
+      req,
+      modulo: 'BACKUP_SQL',
+      accion: 'BACKUP_SQL_ELIMINADO',
+      severidad: 'ADVERTENCIA',
+      detalle: `Respaldo SQL eliminado del Bucket de Google Cloud Storage: ${deletedName}.`,
+      metadatos: { filename: deletedName }
+    });
+    const archivos = await sqlBackupService.listSqlBackups().catch(() => []);
+    res.json({ success: true, archivos });
+  } catch (err) {
+    res.status(503).json({ error: err.message });
   }
-  fs.unlinkSync(resolved.fullPath);
-  logAudit({
-    req,
-    modulo: 'BACKUP_SQL',
-    accion: 'BACKUP_SQL_ELIMINADO',
-    severidad: 'ADVERTENCIA',
-    detalle: `Respaldo SQL eliminado del servidor: ${resolved.safeName}.`,
-    metadatos: { filename: resolved.safeName }
-  });
-  res.json({ success: true, archivos: sqlBackupService.listSqlBackups() });
 });
 
 // =========================================================
@@ -3141,12 +3195,12 @@ io.on('connection', (socket) => {
 });
 
 // Iniciar servidor escuchando en todas las interfaces de red (0.0.0.0)
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, '0.0.0.0', async () => {
   const netInfo = getNetworkInfo();
+  const cloudCfg = sqlBackupService.getCloudConfig();
 
-  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado
+  // Inicializar Bitácora de arranque y Auto-Backup .SQL programado en Google Cloud Storage (Solo Nube)
   const dbInit = readDB();
-  const backupsExistentes = sqlBackupService.listSqlBackups();
   logAudit({
     db: dbInit,
     usuario: 'Sistema',
@@ -3154,14 +3208,21 @@ server.listen(PORT, '0.0.0.0', () => {
     modulo: 'SISTEMA',
     accion: 'SERVIDOR_INICIADO',
     severidad: 'INFO',
-    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (Seguridad 2FA Google Authenticator, Bitácora Forense y Auto-Backup .SQL activos).`
+    detalle: `Servidor Chivo al Campo iniciado en puerto ${PORT} (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL Solo Nube GCS: ${cloudCfg.configured ? `gs://${cloudCfg.bucketName}` : 'pendiente de GCS_BUCKET_NAME'}).`
   });
   writeDB(dbInit);
 
-  if (backupsExistentes.length === 0) {
-    ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial del Servidor');
-  }
   reprogramarAutoBackup();
+  if (cloudCfg.configured) {
+    try {
+      const existentes = await sqlBackupService.listSqlBackups();
+      if (existentes.length === 0) {
+        await ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial Cloud Run');
+      }
+    } catch (e) {
+      console.warn('⚠️ Aviso Auto-Backup GCS al iniciar:', e.message);
+    }
+  }
 
   console.log(`====================================================`);
   console.log(`🔥 RESTAURANTE CHIVO AL CAMPO - SISTEMA MULTI-MODO`);
@@ -3171,7 +3232,8 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`📲 Pago Móvil (PayPal QR): http://${netInfo.primaryIP}:${PORT}/paypal-movil.html?mesa=4`);
   console.log(`🍳 PGM_COCINA (KDS):       http://${netInfo.primaryIP}:${PORT}/cocina.html`);
   console.log(`💼 PGM_ADMIN (Gerencia):   http://${netInfo.primaryIP}:${PORT}/admin.html`);
-  console.log(`🔐 Seguridad:              2FA Google Authenticator + Bitácora + Auto-Backup .SQL`);
+  console.log(`🔐 Seguridad:              2FA Google Authenticator + Bitácora SHA-256`);
+  console.log(`☁️  Auto-Backup .SQL:      ${cloudCfg.configured ? `Google Cloud Storage (gs://${cloudCfg.bucketName}/${cloudCfg.prefix})` : 'Pendiente configurar GCS_BUCKET_NAME'}`);
   if (netInfo.allIPs.length > 1) {
     console.log(`🌐 Interfaces de red:     ${netInfo.allIPs.map(i => `${i.name}: ${i.ip}`).join(' | ')}`);
   }

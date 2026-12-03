@@ -1,18 +1,38 @@
 // ============================================================================
-// MOTOR DE AUTO-BACKUP .SQL PROGRAMADO Y EXPORTACIÓN RELACIONAL
-// Genera dumps .SQL completos (DDL + DML), aplica retención y programación automática
+// MOTOR DE AUTO-BACKUP .SQL EXCLUSIVO EN LA NUBE (GOOGLE CLOUD STORAGE - GCS)
+// Genera dumps relacionales .SQL en memoria (DDL + DML + SHA-256) y los aloja
+// únicamente en un Bucket de Google Cloud Storage (sin escritura en disco local).
 // ============================================================================
 
-const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
+const path = require('path');
+const { Storage } = require('@google-cloud/storage');
 
-const BACKUPS_DIR = path.join(__dirname, '..', 'data', 'backups');
+let storageClient = null;
 
-function ensureBackupsDir() {
-  if (!fs.existsSync(BACKUPS_DIR)) {
-    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+function getCloudConfig() {
+  const bucketName = (process.env.GCS_BUCKET_NAME || '').trim();
+  const rawPrefix = (process.env.GCS_BACKUP_PREFIX || 'backups-sql/').trim().replace(/^\/+/, '');
+  const prefix = rawPrefix ? (rawPrefix.endsWith('/') ? rawPrefix : `${rawPrefix}/`) : 'backups-sql/';
+  return {
+    configured: Boolean(bucketName),
+    bucketName,
+    prefix,
+    provider: 'Google Cloud Storage (Solo Nube)'
+  };
+}
+
+function getBucket() {
+  const cfg = getCloudConfig();
+  if (!cfg.configured) {
+    throw new Error('Google Cloud Storage no está configurado. Defina la variable de entorno GCS_BUCKET_NAME en Google Cloud Run o .env.');
   }
+  if (!storageClient) {
+    // En Google Cloud Run se autentica automáticamente con la Service Account (ADC).
+    // En local puede usar GOOGLE_APPLICATION_CREDENTIALS o `gcloud auth application-default login`.
+    storageClient = new Storage();
+  }
+  return { bucket: storageClient.bucket(cfg.bucketName), cfg };
 }
 
 /**
@@ -35,21 +55,23 @@ function sqlVal(val) {
 }
 
 /**
- * Construye el contenido íntegro de un archivo .SQL (DDL + DML + transacción) a partir de database.json
+ * Construye el contenido íntegro de un archivo .SQL (DDL + DML + transacción) en memoria
  */
 function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Automático' } = {}) {
   const now = new Date();
   const isoNow = now.toISOString();
   const rest = db.restaurante || {};
+  const cloudCfg = getCloudConfig();
   const lines = [];
 
   lines.push('-- ============================================================================');
-  lines.push('-- RESPALDO OFICIAL DE BASE DE DATOS (.SQL) - RESTAURANTE CHIVO AL CAMPO SRL');
+  lines.push('-- RESPALDO OFICIAL EN LA NUBE (.SQL) - RESTAURANTE CHIVO AL CAMPO SRL');
   lines.push('-- Universidad Tecnológica de Santiago (UTESA) - Proyecto Integrador');
   lines.push('-- ============================================================================');
   lines.push(`-- Empresa:          ${rest.nombre || 'Restaurante Chivo al Campo SRL'}`);
   lines.push(`-- RNC DGII:         ${rest.rnc || '132-90740-1'}`);
   lines.push(`-- Fecha Generación: ${isoNow}`);
+  lines.push(`-- Destino Nube:     gs://${cloudCfg.bucketName || 'SIN_CONFIGURAR'}/${cloudCfg.prefix}`);
   lines.push(`-- Tipo de Respaldo: ${tipo}`);
   lines.push(`-- Generado Por:     ${generadoPor}`);
   lines.push('-- Estándar SQL:     ANSI SQL / MySQL 8.0+ / MariaDB / PostgreSQL compatible');
@@ -61,9 +83,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
   lines.push('');
 
   // 1. Tabla restaurante
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push('-- 1. Configuración Institucional del Restaurante');
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS restaurante (
   id INT PRIMARY KEY,
   nombre VARCHAR(180) NOT NULL,
@@ -82,9 +102,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 2. Tabla ncf_config
   const ncf = db.ncfConfig || {};
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push('-- 2. Secuencias Fiscales Electrónicas DGII (Ley 32-23)');
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS ncf_config (
   id INT PRIMARY KEY,
   e31_prefijo VARCHAR(10),
@@ -102,9 +120,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 3. Tabla usuarios
   const usuarios = db.usuarios || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 3. Usuarios del Sistema y Seguridad 2FA (${usuarios.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS usuarios (
   id INT PRIMARY KEY,
   usuario VARCHAR(60) NOT NULL UNIQUE,
@@ -125,9 +141,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 4. Tabla mesas
   const mesas = db.mesas || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 4. Mesas del Salón (${mesas.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS mesas (
   id INT PRIMARY KEY,
   nombre VARCHAR(60) NOT NULL,
@@ -144,9 +158,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 5. Tabla platos
   const platos = db.platos || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 5. Catálogo Gastronómico de Platos (${platos.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS platos (
   id INT PRIMARY KEY,
   nombre VARCHAR(140) NOT NULL,
@@ -166,9 +178,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 6. Tabla pedidos
   const pedidos = db.pedidos || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 6. Comandas y Pedidos KDS (${pedidos.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS pedidos (
   id VARCHAR(40) PRIMARY KEY,
   mesa_id INT,
@@ -189,9 +199,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 7. Tabla facturas
   const facturas = db.facturas || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 7. Facturas Fiscales Electrónicas e-CF DGII (${facturas.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS facturas (
   id VARCHAR(40) PRIMARY KEY,
   ncf VARCHAR(30) NOT NULL,
@@ -220,9 +228,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 8. Tabla notas_credito
   const notas = db.notasCredito || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 8. Notas de Crédito Electrónicas E34 (${notas.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS notas_credito (
   id VARCHAR(40) PRIMARY KEY,
   factura_id VARCHAR(40),
@@ -244,9 +250,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 9. Tabla inventario
   const inventario = db.inventario || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 9. Inventario de Insumos y Almacén (${inventario.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS inventario (
   id INT PRIMARY KEY,
   nombre VARCHAR(140) NOT NULL,
@@ -267,9 +271,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 10. Tabla movimientos_inventario
   const movs = db.movimientosInventario || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 10. Kardex de Movimientos de Inventario (${movs.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS movimientos_inventario (
   id VARCHAR(50) PRIMARY KEY,
   insumo_id INT,
@@ -289,9 +291,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 11. Tabla empleados
   const empleados = db.empleados || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 11. Personal y Nómina de Empleados (${empleados.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS empleados (
   id INT PRIMARY KEY,
   nombre VARCHAR(140) NOT NULL,
@@ -311,9 +311,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 12. Tabla proveedores
   const proveedores = db.proveedores || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 12. Directorio de Suplidores Locales (${proveedores.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS proveedores (
   id INT PRIMARY KEY,
   nombre VARCHAR(160) NOT NULL,
@@ -334,9 +332,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   // 13. Tabla bitacora_auditoria
   const bitacora = db.bitacora || [];
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`-- 13. Bitácora de Trazabilidad y Auditoría (${bitacora.length} registros)`);
-  lines.push('-- ----------------------------------------------------------------------------');
   lines.push(`CREATE TABLE IF NOT EXISTS bitacora_auditoria (
   id VARCHAR(30) PRIMARY KEY,
   secuencia INT,
@@ -363,7 +359,7 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
 
   const bodySql = lines.join('\n') + '\n';
   const sha256 = crypto.createHash('sha256').update(bodySql, 'utf8').digest('hex').toUpperCase();
-  const finalSql = `${bodySql}-- SHA-256 INTEGRIDAD DEL ARCHIVO: ${sha256}\n-- FIN DEL RESPALDO SQL\n`;
+  const finalSql = `${bodySql}-- SHA-256 INTEGRIDAD DEL ARCHIVO: ${sha256}\n-- FIN DEL RESPALDO SQL EN LA NUBE\n`;
 
   const totalRegistros =
     1 + 1 + usuarios.length + mesas.length + platos.length + pedidos.length +
@@ -378,42 +374,62 @@ function buildSqlDump(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Autom�
   };
 }
 
+function sanitizeFilename(filename) {
+  const safeName = path.basename(String(filename || ''));
+  if (!safeName.endsWith('.sql') || safeName.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
+    return null;
+  }
+  return safeName;
+}
+
 /**
- * Ejecuta un respaldo físico en data/backups/*.sql y aplica la política de retención
+ * Sube un respaldo .SQL directamente desde memoria a Google Cloud Storage (CERO archivos locales)
  */
-function executeSqlBackup(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Automático', retencionMaxima = 20 } = {}) {
-  ensureBackupsDir();
+async function executeSqlBackup(db, { tipo = 'AUTOMATICO', generadoPor = 'Auto-Backup Cloud Scheduler', retencionMaxima = 20 } = {}) {
+  const { bucket, cfg } = getBucket();
 
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
   const tag = tipo === 'MANUAL' ? 'manual' : (tipo === 'PRE-PURGA' ? 'prepurga' : 'auto');
   const filename = `chivo_al_campo_${tag}_${stamp}.sql`;
-  const filePath = path.join(BACKUPS_DIR, filename);
+  const objectName = `${cfg.prefix}${filename}`;
 
   const { sql, sha256, totalTablas, totalRegistros } = buildSqlDump(db, { tipo, generadoPor });
-  fs.writeFileSync(filePath, sql, 'utf8');
+  const sqlBuffer = Buffer.from(sql, 'utf8');
 
-  const stat = fs.statSync(filePath);
+  const file = bucket.file(objectName);
+  await file.save(sqlBuffer, {
+    contentType: 'application/sql; charset=utf-8',
+    resumable: false,
+    metadata: {
+      cacheControl: 'no-store',
+      metadata: {
+        tipo,
+        generadoPor,
+        sha256: sha256.slice(0, 16),
+        totalTablas: String(totalTablas),
+        totalRegistros: String(totalRegistros)
+      }
+    }
+  });
 
-  // Política de retención: mantener solo los últimos N archivos .sql
+  // Aplicar política de retención en la nube (eliminar los .sql más antiguos en GCS)
   const maxKeep = Math.max(3, parseInt(retencionMaxima) || 20);
-  const allFiles = listSqlBackups();
+  const allFiles = await listSqlBackups();
   if (allFiles.length > maxKeep) {
     const toDelete = allFiles.slice(maxKeep);
-    toDelete.forEach(f => {
-      try {
-        fs.unlinkSync(path.join(BACKUPS_DIR, f.filename));
-      } catch (e) {
-        console.error('No se pudo eliminar respaldo antiguo:', f.filename, e.message);
-      }
-    });
+    await Promise.all(
+      toDelete.map(f => bucket.file(`${cfg.prefix}${f.filename}`).delete({ ignoreNotFound: true }).catch(() => {}))
+    );
   }
 
   return {
     filename,
-    sizeBytes: stat.size,
-    sizeKB: Math.round((stat.size / 1024) * 100) / 100,
+    gcsUri: `gs://${cfg.bucketName}/${objectName}`,
+    bucketName: cfg.bucketName,
+    sizeBytes: sqlBuffer.length,
+    sizeKB: Math.round((sqlBuffer.length / 1024) * 100) / 100,
     fecha: now.toISOString(),
     tipo,
     generadoPor,
@@ -424,45 +440,111 @@ function executeSqlBackup(db, { tipo = 'AUTOMATICO', generadoPor = 'Scheduler Au
 }
 
 /**
- * Lista todos los archivos .sql disponibles en data/backups/ ordenados del más reciente al más antiguo
+ * Lista todos los archivos .SQL almacenados en Google Cloud Storage
  */
-function listSqlBackups() {
-  ensureBackupsDir();
-  const files = fs.readdirSync(BACKUPS_DIR).filter(f => f.endsWith('.sql'));
+async function listSqlBackups() {
+  const { bucket, cfg } = getBucket();
+  const [files] = await bucket.getFiles({ prefix: cfg.prefix });
+
   return files
-    .map(filename => {
-      const fullPath = path.join(BACKUPS_DIR, filename);
-      const stat = fs.statSync(fullPath);
-      let tipo = 'AUTOMATICO';
-      if (filename.includes('_manual_')) tipo = 'MANUAL';
-      else if (filename.includes('_prepurga_')) tipo = 'PRE-PURGA';
+    .filter(f => f.name.endsWith('.sql'))
+    .map(f => {
+      const filename = path.basename(f.name);
+      const meta = f.metadata || {};
+      const custom = meta.metadata || {};
+      let tipo = custom.tipo || 'AUTOMATICO';
+      if (!custom.tipo) {
+        if (filename.includes('_manual_')) tipo = 'MANUAL';
+        else if (filename.includes('_prepurga_')) tipo = 'PRE-PURGA';
+      }
+      const sizeBytes = Number(meta.size || 0);
       return {
         filename,
+        gcsUri: `gs://${cfg.bucketName}/${f.name}`,
         tipo,
-        sizeBytes: stat.size,
-        sizeKB: Math.round((stat.size / 1024) * 100) / 100,
-        fecha: stat.mtime.toISOString()
+        sizeBytes,
+        sizeKB: Math.round((sizeBytes / 1024) * 100) / 100,
+        fecha: meta.updated || meta.timeCreated || new Date().toISOString(),
+        sha256: custom.sha256 || null
       };
     })
     .sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
 }
 
 /**
- * Resuelve de forma segura la ruta de un archivo .sql previniendo Path Traversal
+ * Lee el contenido íntegro de un archivo .SQL directamente desde Google Cloud Storage
  */
-function resolveBackupFilePath(filename) {
-  ensureBackupsDir();
-  const safeName = path.basename(String(filename || ''));
-  if (!safeName.endsWith('.sql') || safeName.includes('..')) return null;
-  const fullPath = path.join(BACKUPS_DIR, safeName);
-  if (!fs.existsSync(fullPath)) return null;
-  return { safeName, fullPath };
+async function readSqlBackupContent(filename) {
+  const safeName = sanitizeFilename(filename);
+  if (!safeName) return null;
+
+  const { bucket, cfg } = getBucket();
+  const file = bucket.file(`${cfg.prefix}${safeName}`);
+  const [exists] = await file.exists();
+  if (!exists) return null;
+
+  const [buffer] = await file.download();
+  return {
+    safeName,
+    gcsUri: `gs://${cfg.bucketName}/${cfg.prefix}${safeName}`,
+    content: buffer.toString('utf8')
+  };
+}
+
+/**
+ * Elimina un archivo .SQL del Bucket en Google Cloud Storage
+ */
+async function deleteSqlBackup(filename) {
+  const safeName = sanitizeFilename(filename);
+  if (!safeName) return false;
+
+  const { bucket, cfg } = getBucket();
+  const file = bucket.file(`${cfg.prefix}${safeName}`);
+  const [exists] = await file.exists();
+  if (!exists) return false;
+
+  await file.delete();
+  return safeName;
+}
+
+/**
+ * Verifica el estado de configuración y conectividad con Google Cloud Storage
+ */
+async function getCloudStorageStatus() {
+  const cfg = getCloudConfig();
+  if (!cfg.configured) {
+    return {
+      ...cfg,
+      conectado: false,
+      error: 'Falta definir la variable de entorno GCS_BUCKET_NAME (ej: chivo-al-campo-backups) en Google Cloud Run o .env.'
+    };
+  }
+  try {
+    const { bucket } = getBucket();
+    const [exists] = await bucket.exists();
+    if (!exists) {
+      return {
+        ...cfg,
+        conectado: false,
+        error: `El bucket "gs://${cfg.bucketName}" no existe o la cuenta de servicio no tiene permisos (rol Storage Object Admin).`
+      };
+    }
+    return { ...cfg, conectado: true, error: null };
+  } catch (err) {
+    return {
+      ...cfg,
+      conectado: false,
+      error: `Error conectando a Google Cloud Storage (gs://${cfg.bucketName}): ${err.message}`
+    };
+  }
 }
 
 module.exports = {
-  BACKUPS_DIR,
+  getCloudConfig,
+  getCloudStorageStatus,
   buildSqlDump,
   executeSqlBackup,
   listSqlBackups,
-  resolveBackupFilePath
+  readSqlBackupContent,
+  deleteSqlBackup
 };
