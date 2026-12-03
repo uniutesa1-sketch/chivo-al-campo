@@ -62,11 +62,28 @@ app.use('/docs', express.static(path.join(__dirname, 'docs'), {
   }
 }));
 
+// Aplica secretos 2FA permanentes definidos en variables de entorno (ej: TOTP_SECRET_ADMIN en Cloud Run)
+// Esto garantiza que Google Authenticator NUNCA se desactive tras reinicios o deploys en Cloud Run.
+function applyPersistent2FAFromEnv(db) {
+  if (!db || !Array.isArray(db.usuarios)) return db;
+  db.usuarios.forEach(u => {
+    const key = `TOTP_SECRET_${String(u.usuario || '').toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+    const envSecret = (process.env[key] || '').trim().toUpperCase().replace(/[^A-Z2-7]/g, '');
+    if (envSecret && envSecret.length >= 16) {
+      u.totpEnabled = true;
+      u.totpSecret = envSecret;
+      u.totpFromEnv = true;
+      if (!u.totpActivadoEn) u.totpActivadoEn = 'Permanente (Cloud Run Env)';
+    }
+  });
+  return db;
+}
+
 // Helpers para base de datos JSON
 function readDB() {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
-    return JSON.parse(raw);
+    return applyPersistent2FAFromEnv(JSON.parse(raw));
   } catch (err) {
     console.error('Error leyendo base de datos:', err);
     return { restaurante: {}, ncfConfig: {}, mesas: [], platos: [], pedidos: [], facturas: [] };
@@ -442,12 +459,15 @@ app.get('/api/auth/2fa/status/:usuario', (req, res) => {
   if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
 
   const backupDisponibles = (user.totpBackupCodes || []).filter(c => !c.usado).length;
+  const envVarName = `TOTP_SECRET_${String(user.usuario || '').toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+  const cloudCfg = sqlBackupService.getCloudConfig(db);
   const resumenUsuarios = (db.usuarios || []).map(u => ({
     id: u.id,
     usuario: u.usuario,
     nombre: u.nombre,
     rol: u.rol,
     totpEnabled: Boolean(u.totpEnabled),
+    totpFromEnv: Boolean(u.totpFromEnv),
     totpActivadoEn: u.totpActivadoEn || null
   }));
 
@@ -456,6 +476,9 @@ app.get('/api/auth/2fa/status/:usuario', (req, res) => {
     nombre: user.nombre,
     rol: user.rol,
     totpEnabled: Boolean(user.totpEnabled),
+    totpFromEnv: Boolean(user.totpFromEnv),
+    envVarName,
+    driveSyncConfigured: Boolean(cloudCfg.configured),
     totpActivadoEn: user.totpActivadoEn || null,
     backupCodesRestantes: backupDisponibles,
     usuarios: resumenUsuarios
@@ -507,7 +530,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
 });
 
 // Confirmar enrolamiento de Google Authenticator validando el primer código de 6 dígitos
-app.post('/api/auth/2fa/confirm', (req, res) => {
+app.post('/api/auth/2fa/confirm', async (req, res) => {
   cleanExpired2FATokens();
   const { usuario, code } = req.body;
   if (!usuario || !code) {
@@ -558,20 +581,34 @@ app.post('/api/auth/2fa/confirm', (req, res) => {
 
   writeDB(db);
 
+  // Sincronizar estado 2FA con Google Drive si está conectado (para sobrevivir reinicios de Cloud Run)
+  const syncedToDrive = await sqlBackupService.sync2FAStateToDrive(db).catch(() => false);
+  const envVarName = `TOTP_SECRET_${String(user.usuario || '').toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+
   res.json({
     success: true,
     mensaje: '¡Verificación en dos pasos con Google Authenticator activada correctamente!',
     totpActivadoEn: user.totpActivadoEn,
-    backupCodes: plainCodes
+    backupCodes: plainCodes,
+    envVarName,
+    envVarValue: setup.secret,
+    syncedToDrive
   });
 });
 
 // Desactivar Verificación en Dos Pasos (requiere contraseña o código TOTP vigente)
-app.post('/api/auth/2fa/disable', (req, res) => {
+app.post('/api/auth/2fa/disable', async (req, res) => {
   const { usuario, password, code } = req.body;
   const db = readDB();
   const user = (db.usuarios || []).find(u => u.usuario.toLowerCase() === String(usuario || '').toLowerCase());
   if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  if (user.totpFromEnv) {
+    const envVarName = `TOTP_SECRET_${String(user.usuario || '').toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+    return res.status(409).json({
+      error: `Esta cuenta tiene 2FA fijado permanentemente mediante la variable de entorno ${envVarName} en Cloud Run. Para desactivarlo, elimine esa variable en Cloud Run.`
+    });
+  }
 
   let autorizado = false;
   if (code && user.totpSecret && totpService.verifyTOTP(user.totpSecret, code, 1)) {
@@ -605,6 +642,7 @@ app.post('/api/auth/2fa/disable', (req, res) => {
   });
 
   writeDB(db);
+  await sqlBackupService.sync2FAStateToDrive(db).catch(() => false);
   res.json({ success: true, mensaje: 'Verificación en dos pasos desactivada para esta cuenta.' });
 });
 
@@ -3258,12 +3296,33 @@ server.listen(PORT, '0.0.0.0', async () => {
   reprogramarAutoBackup();
   if (cloudCfg.configured) {
     try {
+      // Restaurar estado 2FA persistido en Google Drive (evita que Cloud Run pierda el 2FA al reiniciarse)
+      const saved2FA = await sqlBackupService.load2FAStateFromDrive(dbInit);
+      if (saved2FA && typeof saved2FA === 'object') {
+        let restaurados = 0;
+        const dbSync = readDB();
+        (dbSync.usuarios || []).forEach(u => {
+          const st = saved2FA[String(u.usuario || '').toLowerCase()];
+          if (st && st.totpEnabled && st.totpSecret && !u.totpFromEnv) {
+            u.totpEnabled = true;
+            u.totpSecret = st.totpSecret;
+            u.totpActivadoEn = st.totpActivadoEn || new Date().toISOString();
+            u.totpBackupCodes = st.totpBackupCodes || [];
+            restaurados++;
+          }
+        });
+        if (restaurados > 0) {
+          writeDB(dbSync);
+          console.log(`🔐 Estado 2FA restaurado desde Google Drive para ${restaurados} cuenta(s).`);
+        }
+      }
+
       const listed = await sqlBackupService.listSqlBackups(dbInit);
       if (listed.archivos.length === 0) {
         await ejecutarAutoBackupProgramado('AUTOMATICO', 'Arranque Inicial del Servidor');
       }
     } catch (e) {
-      console.warn('⚠️ Aviso Auto-Backup Google Drive al iniciar:', e.message);
+      console.warn('⚠️ Aviso Auto-Backup / Sync 2FA Google Drive al iniciar:', e.message);
     }
   }
 

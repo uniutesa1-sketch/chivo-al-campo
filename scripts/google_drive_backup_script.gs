@@ -80,6 +80,16 @@ function doGet(e) {
       });
     }
 
+    if (action === 'load_state') {
+      const it = folder.getFilesByName('_estado_2fa_chivo.json');
+      if (!it.hasNext()) return jsonResponse({ ok: true, state: null });
+      const f = it.next();
+      return jsonResponse({
+        ok: true,
+        state: JSON.parse(f.getBlob().getDataAsString('UTF-8') || '{}')
+      });
+    }
+
     return jsonResponse({ ok: false, error: 'Acción no reconocida.' });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err) });
@@ -129,6 +139,17 @@ function doPost(e) {
       if (!it.hasNext()) return jsonResponse({ ok: false, error: 'Archivo no encontrado.' });
       it.next().setTrashed(true);
       return jsonResponse({ ok: true, deleted: filename });
+    }
+
+    if (action === 'save_state') {
+      const content = JSON.stringify(body.state || {}, null, 2);
+      const it = folder.getFilesByName('_estado_2fa_chivo.json');
+      if (it.hasNext()) {
+        it.next().setContent(content);
+      } else {
+        folder.createFile('_estado_2fa_chivo.json', content, 'application/json');
+      }
+      return jsonResponse({ ok: true });
     }
 
     return jsonResponse({ ok: false, error: 'Acción POST no soportada.' });

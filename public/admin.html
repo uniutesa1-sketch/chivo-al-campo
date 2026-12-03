@@ -2066,6 +2066,24 @@
               </div>
             </div>
 
+            <!-- Caja de Persistencia Permanente en Google Cloud Run -->
+            <div id="sec2FAPersistBox"
+              style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 0.9rem; margin-bottom: 1rem; font-size: 0.78rem; color: #bae6fd; line-height: 1.5;">
+              <div style="font-weight: 800; color: #38bdf8; margin-bottom: 0.3rem;" id="sec2FAPersistTitle">
+                <i class="fa-solid fa-cloud-lock"></i> Persistencia Permanente en Cloud Run
+              </div>
+              <div id="sec2FAPersistBody">
+                Para que tu 2FA <strong>nunca se desactive</strong> al reiniciar Cloud Run o subir nuevos cambios, fija tu variable de entorno en Cloud Run o conecta Google Drive.
+              </div>
+              <div id="sec2FAPersistEnvRow" style="display: none; margin-top: 0.55rem; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <code id="sec2FAPersistEnvText"
+                  style="background: #0f172a; color: #34d399; padding: 0.35rem 0.6rem; border-radius: 5px; font-size: 0.74rem; word-break: break-all;"></code>
+                <button onclick="copiarEnv2FA()" class="btn btn-outline btn-sm" style="border-color: #38bdf8; color: #38bdf8; padding: 0.25rem 0.6rem; font-size: 0.72rem;">
+                  <i class="fa-solid fa-copy"></i> Copiar Valor
+                </button>
+              </div>
+            </div>
+
             <!-- Códigos de Respaldo recién generados (solo visibles al activar) -->
             <div id="sec2FABackupCodesBox"
               style="display: none; background: rgba(245, 158, 11, 0.1); border: 1px dashed var(--accent-gold); border-radius: var(--radius-sm); padding: 1rem; margin-bottom: 1rem;">

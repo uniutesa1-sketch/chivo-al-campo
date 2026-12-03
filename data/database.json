@@ -3215,7 +3215,10 @@
       "rol": "Gerente General",
       "email": "gerencia@chivoalcampo.com.do",
       "pin": "1234",
-      "totpEnabled": false
+      "totpEnabled": true,
+      "totpSecret": "2HEUXBTDRY2ZHYTBVLNIM762MDGGYFAO",
+      "totpFromEnv": true,
+      "totpActivadoEn": "Permanente (Cloud Run Env)"
     },
     {
       "id": 2,
@@ -4554,6 +4557,48 @@
   ],
   "bitacora": [
     {
+      "id": "LOG-000016",
+      "secuencia": 16,
+      "fecha": "2026-12-03T20:43:03.750Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "LOGIN_2FA_EXITOSO",
+      "severidad": "EXITO",
+      "detalle": "Acceso verificado en dos pasos (Google Authenticator TOTP) para Jeremi Santos (Gerente General).",
+      "metadatos": {},
+      "hashIntegridad": "D1DCF608325DD926"
+    },
+    {
+      "id": "LOG-000015",
+      "secuencia": 15,
+      "fecha": "2026-12-03T20:43:03.732Z",
+      "usuario": "Jeremi Santos",
+      "rol": "Gerente General",
+      "ip": "127.0.0.1",
+      "modulo": "SEGURIDAD_2FA",
+      "accion": "LOGIN_2FA_REQUERIDO",
+      "severidad": "INFO",
+      "detalle": "Contraseña verificada para admin. Esperando código de 6 dígitos de Google Authenticator.",
+      "metadatos": {},
+      "hashIntegridad": "12CA2D203BE7751F"
+    },
+    {
+      "id": "LOG-000014",
+      "secuencia": 14,
+      "fecha": "2026-12-03T20:43:03.626Z",
+      "usuario": "Sistema",
+      "rol": "Servidor Node.js",
+      "ip": "127.0.0.1",
+      "modulo": "SISTEMA",
+      "accion": "SERVIDOR_INICIADO",
+      "severidad": "INFO",
+      "detalle": "Servidor Chivo al Campo iniciado en puerto 3460 (2FA Google Authenticator, Bitácora SHA-256 y Auto-Backup .SQL en Google Drive: pendiente vincular URL en Gerencia).",
+      "metadatos": {},
+      "hashIntegridad": "D1140250A087DB57"
+    },
+    {
       "id": "LOG-000013",
       "secuencia": 13,
       "fecha": "2026-12-03T20:32:39.256Z",
@@ -4754,6 +4799,6 @@
     "driveFolderName": "Backups_SQL_Chivo_al_Campo",
     "driveFolderUrl": null,
     "ultimoBackup": "2026-12-03T19:50:24.011Z",
-    "proximoBackup": "2026-12-03T21:02:39.262Z"
+    "proximoBackup": "2026-12-03T21:13:03.633Z"
   }
 }

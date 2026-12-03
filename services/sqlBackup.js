@@ -534,6 +534,42 @@ async function getCloudStorageStatus(db) {
   }
 }
 
+/**
+ * Sincroniza el estado de Verificación en Dos Pasos (2FA) hacia Google Drive
+ * para que persista aunque Cloud Run escale a 0 o se despliegue una nueva revisión.
+ */
+async function sync2FAStateToDrive(db) {
+  const cfg = getCloudConfig(db);
+  if (!cfg.configured) return false;
+  const usuarios2FA = {};
+  (db.usuarios || []).forEach(u => {
+    if (u.totpEnabled && u.totpSecret && !u.totpFromEnv) {
+      usuarios2FA[u.usuario.toLowerCase()] = {
+        totpEnabled: true,
+        totpSecret: u.totpSecret,
+        totpActivadoEn: u.totpActivadoEn || new Date().toISOString(),
+        totpBackupCodes: u.totpBackupCodes || []
+      };
+    }
+  });
+  const res = await callDrivePost(cfg.webhookUrl, {
+    action: 'save_state',
+    state: { updatedAt: new Date().toISOString(), usuarios2FA }
+  });
+  return Boolean(res && res.ok);
+}
+
+/**
+ * Restaura el estado 2FA almacenado en Google Drive al iniciar el contenedor en Cloud Run
+ */
+async function load2FAStateFromDrive(db) {
+  const cfg = getCloudConfig(db);
+  if (!cfg.configured) return null;
+  const res = await callDriveGet(cfg.webhookUrl, { action: 'load_state' });
+  if (!res || !res.ok || !res.state || !res.state.usuarios2FA) return null;
+  return res.state.usuarios2FA;
+}
+
 module.exports = {
   getCloudConfig,
   getCloudStorageStatus,
@@ -541,5 +577,7 @@ module.exports = {
   executeSqlBackup,
   listSqlBackups,
   readSqlBackupContent,
-  deleteSqlBackup
+  deleteSqlBackup,
+  sync2FAStateToDrive,
+  load2FAStateFromDrive
 };

@@ -199,11 +199,32 @@ async function cargarEstado2FA() {
 
       const infoEl = document.getElementById('sec2FAActivadoInfo');
       if (infoEl) {
-        const fechaTxt = data.totpActivadoEn ? new Date(data.totpActivadoEn).toLocaleString('es-DO') : 'Activo';
-        infoEl.innerText = `Vinculado con Google Authenticator desde: ${fechaTxt}`;
+        const fechaTxt = data.totpFromEnv
+          ? 'Permanente en Google Cloud Run (Variable de Entorno)'
+          : (data.totpActivadoEn ? new Date(data.totpActivadoEn).toLocaleString('es-DO') : 'Activo');
+        infoEl.innerText = `Vinculado con Google Authenticator: ${fechaTxt}`;
       }
       const bakEl = document.getElementById('sec2FABackupCount');
-      if (bakEl) bakEl.innerText = `Códigos de recuperación de emergencia disponibles: ${data.backupCodesRestantes ?? 0} de 6`;
+      if (bakEl) {
+        bakEl.innerText = data.totpFromEnv
+          ? 'Modo permanente activo: sobrevive reinicios y despliegues de Cloud Run.'
+          : `Códigos de recuperación de emergencia disponibles: ${data.backupCodesRestantes ?? 0} de 6`;
+      }
+
+      const pTitle = document.getElementById('sec2FAPersistTitle');
+      const pBody = document.getElementById('sec2FAPersistBody');
+      if (pTitle && pBody) {
+        if (data.totpFromEnv) {
+          pTitle.innerHTML = '<i class="fa-solid fa-circle-check" style="color:#34d399;"></i> Persistencia Permanente Activada (Cloud Run)';
+          pBody.innerHTML = `Tu clave está fija en la variable de entorno <code>${data.envVarName}</code>. Aunque subas cambios o Cloud Run se reinicie, <strong>tu Google Authenticator nunca se desactivará</strong>.`;
+        } else if (data.driveSyncConfigured) {
+          pTitle.innerHTML = '<i class="fa-brands fa-google-drive" style="color:#34d399;"></i> Sincronizado con Google Drive';
+          pBody.innerHTML = `El estado 2FA se guarda en Google Drive. Para máxima permanencia al redesplegar, asegúrate de tener <code>GDRIVE_WEBHOOK_URL</code> o <code>${data.envVarName}</code> en las variables de entorno de Cloud Run.`;
+        } else {
+          pTitle.innerHTML = '<i class="fa-solid fa-triangle-exclamation" style="color:#f59e0b;"></i> Aviso de Cloud Run (Evitar reinicio de 2FA)';
+          pBody.innerHTML = `En Cloud Run el disco se reinicia al subir cambios o tras inactividad. Agrega <code>${data.envVarName}</code> (con tu clave secreta) en <strong>Cloud Run ➔ Variables de entorno</strong> para que sea 100% permanente.`;
+        }
+      }
     } else {
       if (badgeEl) {
         badgeEl.className = 'badge badge-gold';
@@ -302,6 +323,16 @@ async function confirmarActivacion2FA() {
     if (window.AudioEngine) window.AudioEngine.playSuccessChime();
     ultimosBackupCodesGenerados = data.backupCodes || [];
 
+    // Mostrar variable de entorno permanente para Cloud Run
+    const envRow = document.getElementById('sec2FAPersistEnvRow');
+    const envTxt = document.getElementById('sec2FAPersistEnvText');
+    if (envRow && envTxt && data.envVarName && data.envVarValue) {
+      envTxt.innerText = `${data.envVarName}=${data.envVarValue}`;
+      envTxt.dataset.secretVal = data.envVarValue;
+      envTxt.dataset.envName = data.envVarName;
+      envRow.style.display = 'flex';
+    }
+
     // Mostrar códigos de respaldo de emergencia
     const box = document.getElementById('sec2FABackupCodesBox');
     const grid = document.getElementById('sec2FABackupCodesGrid');
@@ -313,11 +344,19 @@ async function confirmarActivacion2FA() {
     }
 
     await cargarEstado2FA();
-    alert('¡Google Authenticator activado correctamente! Guarde sus códigos de recuperación en un lugar seguro.');
+    alert('¡Google Authenticator activado correctamente! Si usas Cloud Run, copia la variable TOTP_SECRET mostrada en el recuadro azul para que nunca se reinicie.');
   } catch (err) {
     console.error('Error confirmando 2FA:', err);
     alert('Error de conexión confirmando 2FA.');
   }
+}
+
+function copiarEnv2FA() {
+  const el = document.getElementById('sec2FAPersistEnvText');
+  if (!el || !navigator.clipboard) return;
+  const val = el.dataset.secretVal || el.innerText;
+  navigator.clipboard.writeText(val);
+  alert(`Clave copiada. En Google Cloud Run crea la variable:\nNombre: ${el.dataset.envName || 'TOTP_SECRET_ADMIN'}\nValor: ${val}`);
 }
 
 function copiarBackupCodes2FA() {
