@@ -1144,6 +1144,27 @@ const RNC_REGISTRO_LOCAL = {
   '04700000000': { razonSocial: 'Cliente Corporativo Villa Elisa', estado: 'ACTIVO', regimen: 'GENERAL' }
 };
 
+// Helpers de URL para Facturación Electrónica e-CF v2
+// Si el usuario configura ECF_API_URL en Cloud Run con el host (ej: https://mi-api.run.app)
+// se anexa /api/v2/ecf/send (o ECF_API_SEND_PATH). Si ya incluye /api/... se respeta tal cual.
+function resolveEcfOrigin(rawUrl) {
+  const clean = (rawUrl || 'https://ecf-platform-backend-50801509587.us-central1.run.app').trim().replace(/\/+$/, '');
+  try {
+    return new URL(clean).origin;
+  } catch {
+    return clean;
+  }
+}
+
+function resolveEcfSendUrl(rawUrl) {
+  const clean = (rawUrl || 'https://ecf-platform-backend-50801509587.us-central1.run.app').trim().replace(/\/+$/, '');
+  if (/\/api\/v\d+\//i.test(clean) || /\/ecf(\/send)?$/i.test(clean)) {
+    return clean;
+  }
+  const sendPath = (process.env.ECF_API_SEND_PATH || '/api/v2/ecf/send').trim();
+  return `${clean}${sendPath.startsWith('/') ? sendPath : '/' + sendPath}`;
+}
+
 // Función central para consultar la Razón Social real en la DGII
 async function obtenerRazonSocialDGII(rnc) {
   const rncLimpio = String(rnc).replace(/\D/g, '');
@@ -1152,44 +1173,56 @@ async function obtenerRazonSocialDGII(rnc) {
   }
 
   const apiKey = process.env.ECF_API_KEY;
-  const baseUrl = process.env.ECF_API_URL || 'https://ecf-platform-backend-50801509587.us-central1.run.app';
+  const originUrl = resolveEcfOrigin(process.env.ECF_API_URL);
 
-  // 1. Consulta oficial en vivo a la API de IMECF / DGII
+  // 1. Consulta oficial en vivo a la API de IMECF / DGII (soporta v2 y fallback v1)
   if (apiKey) {
     try {
-      const imecfUrl = `${baseUrl}/api/v1/dgii/rnc?value=${rncLimpio}`;
-      const resImecf = await fetch(imecfUrl, {
-        headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
-      });
-      if (resImecf.ok) {
-        const data = await resImecf.json();
-        if (data.success && (data.nombre || data.nombreComercial)) {
-          return {
-            razonSocial: (data.nombreComercial || data.nombre).trim(),
-            nombreOficial: data.nombre ? data.nombre.trim() : '',
-            estado: data.estado || 'ACTIVO',
-            actividad: data.actividad || '',
-            facturadorElectronico: data.facturadorElectronico === 'SI' || data.facturadorElectronico === 'Sí',
-            regimen: data.regimen || 'NORMAL',
-            fuente: 'DGII IMECF'
-          };
+      const rncEndpoints = [
+        `${originUrl}/api/v2/dgii/rnc?value=${rncLimpio}`,
+        `${originUrl}/api/v1/dgii/rnc?value=${rncLimpio}`
+      ];
+      for (const imecfUrl of rncEndpoints) {
+        const resImecf = await fetch(imecfUrl, {
+          headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
+        });
+        if (resImecf.ok) {
+          const data = await resImecf.json();
+          const info = data.data || data;
+          if ((data.success !== false) && (info.nombre || info.nombreComercial || info.razonSocial)) {
+            return {
+              razonSocial: (info.nombreComercial || info.razonSocial || info.nombre).trim(),
+              nombreOficial: (info.nombre || info.razonSocial || '').trim(),
+              estado: info.estado || 'ACTIVO',
+              actividad: info.actividad || '',
+              facturadorElectronico: info.facturadorElectronico === 'SI' || info.facturadorElectronico === 'Sí' || info.facturadorElectronico === true,
+              regimen: info.regimen || 'NORMAL',
+              fuente: 'DGII IMECF'
+            };
+          }
         }
       }
 
       // Si es Cédula de 11 dígitos y no es contribuyente registrado, validar en la JCE
       if (rncLimpio.length === 11) {
-        const jceUrl = `${baseUrl}/api/v1/dgii/jce?cedula=${rncLimpio}`;
-        const resJce = await fetch(jceUrl, {
-          headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
-        });
-        if (resJce.ok) {
-          const dataJce = await resJce.json();
-          if (dataJce.found && dataJce.nombre) {
-            return {
-              razonSocial: dataJce.nombre.trim(),
-              estado: 'ACTIVO',
-              fuente: 'JCE Dominicana'
-            };
+        const jceEndpoints = [
+          `${originUrl}/api/v2/dgii/jce?cedula=${rncLimpio}`,
+          `${originUrl}/api/v1/dgii/jce?cedula=${rncLimpio}`
+        ];
+        for (const jceUrl of jceEndpoints) {
+          const resJce = await fetch(jceUrl, {
+            headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
+          });
+          if (resJce.ok) {
+            const dataJce = await resJce.json();
+            const infoJce = dataJce.data || dataJce;
+            if ((dataJce.found || infoJce.nombre) && infoJce.nombre) {
+              return {
+                razonSocial: infoJce.nombre.trim(),
+                estado: 'ACTIVO',
+                fuente: 'JCE Dominicana'
+              };
+            }
           }
         }
       }
@@ -1251,12 +1284,12 @@ app.get('/api/dgii/consultar-rnc/:rnc', async (req, res) => {
   });
 });
 
-// Función de timbrado electrónico con e-CF
+// Función de timbrado electrónico con e-CF v2 (E31 Crédito Fiscal / E32 Consumo)
 async function timbrarFacturaElectronica(factura, db) {
   const apiKey = process.env.ECF_API_KEY;
-  const baseUrl = process.env.ECF_API_URL || 'https://ecf-platform-backend-50801509587.us-central1.run.app';
+  const sendUrl = resolveEcfSendUrl(process.env.ECF_API_URL);
   const isE31 = factura.tipoComprobante === 'E31' || factura.tipoComprobante === 'B01';
-  // TipoeCF DGII: '31' = Factura de Crédito Fiscal Electrónica (E31), '32' = Factura de Consumo Electrónica (E32)
+  // tipoEcf DGII: '31' = Factura de Crédito Fiscal Electrónica (E31), '32' = Factura de Consumo Electrónica (E32)
   const tipoeCF = isE31 ? '31' : '32';
   const prefijoElectronico = isE31 ? 'E31' : 'E32';
   const rncEmisor = (process.env.ECF_RNC_EMISOR || db.restaurante?.rnc || '132907401').replace(/\D/g, '');
@@ -1267,7 +1300,6 @@ async function timbrarFacturaElectronica(factura, db) {
     encfLocal = `${prefijoElectronico}${String(factura.ncf || '').slice(3).padStart(10, '0')}`;
   }
   const seedString = `${rncEmisor}${encfLocal}${factura.total}${factura.fecha}`;
-  const crypto = require('crypto');
   let codigoSeguridad = crypto.createHash('sha256').update(seedString).digest('hex').slice(0, 6).toUpperCase();
   let encfFinal = encfLocal;
   let trackId = `TRK-${Date.now().toString().slice(-8)}`;
@@ -1282,20 +1314,23 @@ async function timbrarFacturaElectronica(factura, db) {
     try {
       const rncCompradorLimpio = factura.rncCliente ? factura.rncCliente.replace(/\D/g, '') : '';
 
-      // Forma de pago DGII: 1=Efectivo, 2=Cheque/Transferencia, 3=Tarjeta Débito/Crédito
+      // Forma de pago DGII v2: 1=Efectivo, 2=Cheque/Transferencia, 3=Tarjeta Débito/Crédito
       let formaPagoDGII = 1;
       const metodoUpper = (factura.metodoPago || '').toUpperCase();
       if (metodoUpper.includes('TARJETA') || metodoUpper.includes('PAYPAL')) formaPagoDGII = 3;
-      else if (metodoUpper.includes('TRANSFERENCIA')) formaPagoDGII = 2;
+      else if (metodoUpper.includes('TRANSFERENCIA') || metodoUpper.includes('CHEQUE')) formaPagoDGII = 2;
+
+      const esCredito = String(factura.tipoPago || '1') === '2' || metodoUpper.includes('CREDITO') || metodoUpper.includes('CRÉDITO');
+      const tipoPagoV2 = esCredito ? '2' : '1';
 
       // En restaurantes (DGII), los platos de la carta incluyen ITBIS al público.
-      // Cada item del e-CF debe declarar su PrecioUnitarioItem y MontoItem NETO SIN ITBIS (Base Gravada).
+      // Cada item del e-CF v2 declara su precioUnitarioItem y montoItem NETO SIN ITBIS (Base Gravada).
       let sumaMontoItemsNetos = 0;
       const rawItems = (factura.items && factura.items.length > 0) ? factura.items : [
         { id: 999, nombre: 'Consumo General Chivo al Campo', precio: factura.subtotal || factura.total || 500, cantidad: 1 }
       ];
 
-      const itemsECF = rawItems.map((it, idx) => {
+      const itemsECF = rawItems.map((it) => {
         const cant = Number(it.cantidad || 1);
         const precioCarta = Number(it.precio || 0);
         // Base neta unitaria sin ITBIS (18%)
@@ -1303,108 +1338,77 @@ async function timbrarFacturaElectronica(factura, db) {
         const montoItemNeto = Math.round((cant * precioUnitarioNeto) * 100) / 100;
         sumaMontoItemsNetos = Math.round((sumaMontoItemsNetos + montoItemNeto) * 100) / 100;
 
-        const itemObj = {
-          NumeroLinea: String(idx + 1),
-          IndicadorFacturacion: "1", // Gravado con ITBIS 18%
-          NombreItem: (it.nombre || 'Plato').substring(0, 80),
-          IndicadorBienoServicio: "2", // Servicio de restaurante
-          CantidadItem: String(cant),
-          UnidadMedida: "1", // Unidad según catálogo de restaurantes DGII
-          PrecioUnitarioItem: precioUnitarioNeto.toFixed(2),
-          MontoItem: montoItemNeto.toFixed(2)
+        return {
+          indicadorFacturacion: '1', // Gravado con ITBIS 18%
+          nombreItem: (it.nombre || 'Plato').substring(0, 80),
+          indicadorBienoServicio: '1',
+          cantidadItem: String(cant),
+          unidadMedida: '43', // Unidad estándar e-CF v2
+          precioUnitarioItem: precioUnitarioNeto.toFixed(2),
+          montoItem: montoItemNeto.toFixed(2)
         };
-
-        if (tipoeCF === '31' && factura.propina > 0) {
-          itemObj.TablaImpuestoAdicional = {
-            ImpuestoAdicional: [
-              { TipoImpuesto: "001" }
-            ]
-          };
-        }
-
-        return itemObj;
       });
 
-      // El MontoGravadoI1 y MontoGravadoTotal DEBEN COINCIDIR EXACTAMENTE con la suma de MontoItem
-      const montoGravadoExacto = (sumaMontoItemsNetos > 0 ? sumaMontoItemsNetos : Number(factura.subtotal || 0)).toFixed(2);
-      // ITBIS 18% exacto
-      const itbisCalculado = (Number(montoGravadoExacto) * 0.18).toFixed(2);
-      // Propina legal 10%
-      const tienePropina = Number(factura.propina) > 0;
-      const propinaCalculada = tienePropina ? Number(factura.propina || (Number(montoGravadoExacto) * 0.10)).toFixed(2) : "0.00";
-      // MontoTotal exacto: Gravado + ITBIS + Propina
-      const montoTotalCalculado = (Number(montoGravadoExacto) + Number(itbisCalculado) + Number(propinaCalculada)).toFixed(2);
+      // Cuadre exacto exigido por API e-CF v2: montoGravadoTotal == suma(items.montoItem), montoTotal == gravado + itbis
+      const montoGravadoNum = sumaMontoItemsNetos > 0 ? sumaMontoItemsNetos : Number(factura.subtotal || 0);
+      const montoGravadoExacto = montoGravadoNum.toFixed(2);
+      const itbisNum = Math.round(montoGravadoNum * 0.18 * 100) / 100;
+      const itbisCalculado = itbisNum.toFixed(2);
+      const montoTotalCalculado = (Math.round((montoGravadoNum + itbisNum) * 100) / 100).toFixed(2);
 
-      const encabezadoObj = {
-        Version: "1.0",
-        IdDoc: {
-          TipoeCF: tipoeCF,
-          IndicadorEnvioDiferido: "1",
-          IndicadorMontoGravado: "0",
-          TipoIngresos: "01", // Ingresos por Operaciones
-          TipoPago: "1", // Contado
-          TablaFormasPago: {
-            FormaDePago: [
-              { FormaPago: formaPagoDGII, MontoPago: montoTotalCalculado }
-            ]
-          }
-        },
-        Totales: {
-          MontoGravadoTotal: montoGravadoExacto,
-          MontoGravadoI1: montoGravadoExacto,
-          MontoExento: "0.00",
-          ITBIS1: "18",
-          TotalITBIS: itbisCalculado,
-          TotalITBIS1: itbisCalculado,
-          ...(tienePropina ? {
-            MontoImpuestoAdicional: propinaCalculada,
-            ...(tipoeCF === '31' ? {
-              ImpuestosAdicionales: {
-                ImpuestoAdicional: [
-                  {
-                    TipoImpuesto: "001",
-                    TasaImpuestoAdicional: "10.00",
-                    OtrosImpuestosAdicionales: propinaCalculada
-                  }
-                ]
-              }
-            } : {})
-          } : {}),
-          MontoTotal: montoTotalCalculado,
-          MontoNoFacturable: "0"
-        }
-      };
+      // Fecha límite de pago (DD-MM-YYYY) solo si tipoPago === "2" (Crédito)
+      const fechaLimDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      const fechaLimitePagoStr = factura.fechaLimitePago || `${String(fechaLimDate.getDate()).padStart(2, '0')}-${String(fechaLimDate.getMonth() + 1).padStart(2, '0')}-${fechaLimDate.getFullYear()}`;
 
-      // Para Crédito Fiscal E31 es obligatorio Emisor y Comprador con RNC
-      if (tipoeCF === '31') {
-        encabezadoObj.Emisor = {
-          RNCEmisor: rncEmisor,
-          RazonSocialEmisor: db.restaurante?.nombre || "CHIVO AL CAMPO SRL"
-        };
-        encabezadoObj.Comprador = {
-          RNCComprador: rncCompradorLimpio || rncEmisor,
-          RazonSocialComprador: (factura.razonSocial || 'CLIENTE FISCAL').substring(0, 150)
-        };
-      } else if (rncCompradorLimpio || Number(montoTotalCalculado) >= 250000) {
-        // En E32 solo si es >= 250k o si aportó RNC
-        encabezadoObj.Comprador = {
-          RNCComprador: rncCompradorLimpio,
-          RazonSocialComprador: (factura.razonSocial || 'CONSUMIDOR FINAL').substring(0, 150)
-        };
-      }
-
+      // Construcción del payload plano e-CF v2 (E31 / E32)
       const payloadECF = {
-        ECF: {
-          Encabezado: encabezadoObj,
-          DetallesItems: {
-            Item: itemsECF
-          }
-        }
+        tipoEcf: tipoeCF,
+        tipoPago: tipoPagoV2,
+        ...(tipoPagoV2 === '2'
+          ? {
+              idDoc: {
+                fechaLimitePago: fechaLimitePagoStr
+              }
+            }
+          : {
+              formasDePago: [
+                {
+                  formaPago: formaPagoDGII,
+                  montoPago: montoTotalCalculado
+                }
+              ]
+            }),
+        ...(tipoeCF === '31'
+          ? {
+              comprador: {
+                rncComprador: rncCompradorLimpio || rncEmisor,
+                razonSocialComprador: (factura.razonSocial || 'CLIENTE FISCAL').substring(0, 150)
+              }
+            }
+          : (rncCompradorLimpio || Number(montoTotalCalculado) >= 250000
+              ? {
+                  comprador: {
+                    rncComprador: rncCompradorLimpio,
+                    razonSocialComprador: (factura.razonSocial || 'CONSUMIDOR FINAL').substring(0, 150)
+                  }
+                }
+              : {})),
+        totales: {
+          montoGravadoTotal: montoGravadoExacto,
+          montoGravadoI1: montoGravadoExacto,
+          montoExento: '0',
+          itbis1: '18',
+          totalItbis: itbisCalculado,
+          totalItbis1: itbisCalculado,
+          montoTotal: montoTotalCalculado,
+          montoNoFacturable: '0'
+        },
+        items: itemsECF
       };
 
-      console.log(`[e-CF DGII] Enviando comprobante ${prefijoElectronico} a IMECF (${baseUrl}/api/v1/ecf/send)...`);
+      console.log(`[e-CF DGII v2] Enviando comprobante ${prefijoElectronico} a ${sendUrl}...`);
 
-      const resp = await fetch(`${baseUrl}/api/v1/ecf/send`, {
+      const resp = await fetch(sendUrl, {
         method: 'POST',
         headers: {
           'X-API-Key': apiKey,
@@ -1414,23 +1418,24 @@ async function timbrarFacturaElectronica(factura, db) {
       });
 
       if (resp.ok) {
-        const data = await resp.json();
-        console.log(`[e-CF DGII] ¡Aprobado y Timbrado por DGII! eNCF: ${data.encf}, TrackId: ${data.trackId}, Estado: ${data.estado}`);
+        const raw = await resp.json();
+        const data = raw.data || raw;
+        console.log(`[e-CF DGII v2] ¡Aprobado y Timbrado por DGII! eNCF: ${data.encf || data.eNCF}, TrackId: ${data.trackId}, Estado: ${data.estado}`);
         timbradoExitosoAPI = true;
-        encfFinal = data.encf || encfLocal;
+        encfFinal = data.encf || data.eNCF || data.ncf || encfLocal;
         codigoSeguridad = data.codigoSeguridad || codigoSeguridad;
         trackId = data.trackId || trackId;
-        qrFiscalURL = data.dgiiUrl || qrFiscalURL;
+        qrFiscalURL = data.dgiiUrl || data.qrUrl || data.qrFiscalURL || qrFiscalURL;
         xmlUrl = data.xmlUrl || null;
         estadoDGII = data.estado || 'Aceptado';
         ambiente = data.ambiente || 'TesteCF';
-        mensajeServicio = 'Emitido, Firmado Digitalmente y Aceptado por DGII (IMECF)';
+        mensajeServicio = 'Emitido, Firmado Digitalmente y Aceptado por DGII (API e-CF v2)';
       } else {
         const errText = await resp.text();
-        console.warn(`[e-CF DGII] Respuesta no satisfactoria (${resp.status}): ${errText}`);
+        console.warn(`[e-CF DGII v2] Respuesta no satisfactoria (${resp.status}): ${errText}`);
       }
     } catch (e) {
-      console.warn('[e-CF DGII] Error de comunicación, aplicando modo contingencia:', e.message);
+      console.warn('[e-CF DGII v2] Error de comunicación, aplicando modo contingencia:', e.message);
     }
   }
 
@@ -1441,7 +1446,7 @@ async function timbrarFacturaElectronica(factura, db) {
     qrFiscalURL,
     xmlUrl,
     timbreElectronico: true,
-    ambiente: timbradoExitosoAPI ? `DGII ${ambiente} Live (IMECF)` : 'Emisión Fiscal Local Autorizada',
+    ambiente: timbradoExitosoAPI ? `DGII ${ambiente} Live (v2)` : 'Emisión Fiscal Local Autorizada',
     estadoDGII,
     mensajeServicio,
     timbradoExitosoAPI
@@ -1449,18 +1454,17 @@ async function timbrarFacturaElectronica(factura, db) {
 }
 
 // =========================================================
-// MÓDULO E34: NOTA DE CRÉDITO ELECTRÓNICA & CANCELACIÓN DE FACTURA (DGII)
+// MÓDULO E34: NOTA DE CRÉDITO ELECTRÓNICA & CANCELACIÓN DE FACTURA (DGII v2)
 // =========================================================
 
 async function emitirNotaCreditoE34(factura, motivo, db) {
   const apiKey = process.env.ECF_API_KEY;
-  const baseUrl = process.env.ECF_API_URL || 'https://ecf-platform-backend-50801509587.us-central1.run.app';
+  const sendUrl = resolveEcfSendUrl(process.env.ECF_API_URL);
   const rncEmisor = (process.env.ECF_RNC_EMISOR || db.restaurante?.rnc || '132907401').replace(/\D/g, '');
 
   // Secuencia local E34 para respaldo
   const encfLocal = await getNextNCF('E34');
   const seedString = `${rncEmisor}${encfLocal}${factura.total}${new Date().toISOString()}`;
-  const crypto = require('crypto');
   let codigoSeguridad = crypto.createHash('sha256').update(seedString).digest('hex').slice(0, 6).toUpperCase();
   let encfFinal = encfLocal;
   let trackId = `TRK-NC-${Date.now().toString().slice(-8)}`;
@@ -1472,7 +1476,7 @@ async function emitirNotaCreditoE34(factura, motivo, db) {
   let mensajeServicio = 'Nota de Crédito E34 emitida en modo local';
 
   // Formato oficial de fecha DGII: DD-MM-YYYY
-  let fechaDocModificado = '17-10-2026';
+  let fechaDocModificado = '12-12-2026';
   try {
     const fDate = new Date(factura.fecha);
     const dd = String(fDate.getDate()).padStart(2, '0');
@@ -1485,91 +1489,65 @@ async function emitirNotaCreditoE34(factura, motivo, db) {
 
   if (apiKey) {
     try {
-      const rncCompradorLimpio = factura.rncCliente ? factura.rncCliente.replace(/\D/g, '') : rncEmisor;
-      const montoTotalStr = Number(factura.total || 0).toFixed(2);
-      const subtotalStr = Number(factura.subtotal || 0).toFixed(2);
-      const itbisStr = Number(factura.itbis || 0).toFixed(2);
-      const tienePropina = Number(factura.propina) > 0;
-      const propinaStr = tienePropina ? Number(factura.propina).toFixed(2) : "0.00";
+      const rncCompradorLimpio = factura.rncCliente ? factura.rncCliente.replace(/\D/g, '') : '';
+      const subtotalNum = Math.round(Number(factura.subtotal || 0) * 100) / 100;
+      const itbisNum = Math.round(subtotalNum * 0.18 * 100) / 100;
+      const totalFiscalNum = Math.round((subtotalNum + itbisNum) * 100) / 100;
 
+      const subtotalStr = subtotalNum.toFixed(2);
+      const itbisStr = itbisNum.toFixed(2);
+      const montoTotalStr = totalFiscalNum.toFixed(2);
+
+      // Código modificación DGII: "1" = Anula totalmente el NCF modificado, "3" = Corrige montos / devolución
+      const codigoMod = (motivo && String(motivo).trim().startsWith('3')) ? '3' : '1';
+
+      // Construcción del payload plano e-CF v2 para Nota de Crédito E34
       const payloadE34 = {
-        ECF: {
-          Encabezado: {
-            Version: "1.0",
-            IdDoc: {
-              TipoeCF: "34",
-              IndicadorNotaCredito: "0",
-              IndicadorMontoGravado: "0",
-              TipoIngresos: "01",
-              TipoPago: "1"
-              // NOTA: Para E34 la DGII rechaza TablaFormasPago en IdDoc
-            },
-            Emisor: {
-              RNCEmisor: rncEmisor,
-              RazonSocialEmisor: db.restaurante?.nombre || "CHIVO AL CAMPO SRL"
-            },
-            Comprador: {
-              RNCComprador: rncCompradorLimpio || rncEmisor,
-              RazonSocialComprador: (factura.razonSocial || 'CONSUMIDOR FINAL').substring(0, 150)
-            },
-            Totales: {
-              MontoGravadoTotal: subtotalStr,
-              MontoGravadoI1: subtotalStr,
-              MontoExento: "0.00",
-              ITBIS1: "18",
-              TotalITBIS: itbisStr,
-              TotalITBIS1: itbisStr,
-              ...(tienePropina ? {
-                MontoImpuestoAdicional: propinaStr,
-                ImpuestosAdicionales: {
-                  ImpuestoAdicional: [
-                    {
-                      TipoImpuesto: "001",
-                      TasaImpuestoAdicional: "10.00",
-                      OtrosImpuestosAdicionales: propinaStr
-                    }
-                  ]
-                }
-              } : {}),
-              MontoTotal: montoTotalStr,
-              MontoNoFacturable: "0"
-            }
-          },
-          DetallesItems: {
-            Item: [
-              {
-                NumeroLinea: "1",
-                IndicadorFacturacion: "1",
-                NombreItem: `Anulación total de factura ${ncfModificadoDoc}`,
-                IndicadorBienoServicio: "2",
-                CantidadItem: "1",
-                UnidadMedida: "1",
-                PrecioUnitarioItem: subtotalStr,
-                ...(tienePropina ? {
-                  TablaImpuestoAdicional: {
-                    ImpuestoAdicional: [
-                      { TipoImpuesto: "001" }
-                    ]
-                  }
-                } : {}),
-                MontoItem: subtotalStr
+        tipoEcf: '34',
+        tipoPago: '1',
+        idDoc: {
+          indicadorNotaCredito: '0'
+        },
+        ...(rncCompradorLimpio
+          ? {
+              comprador: {
+                rncComprador: rncCompradorLimpio,
+                razonSocialComprador: (factura.razonSocial || 'CLIENTE FISCAL').substring(0, 150)
               }
-            ]
-          },
-          InformacionReferencia: {
-            NCFModificado: ncfModificadoDoc,
-            FechaNCFModificado: fechaDocModificado,
-            CodigoModificacion: "1" // 1 = Anula completamente el NCF modificado
+            }
+          : {}),
+        totales: {
+          montoGravadoTotal: subtotalStr,
+          montoGravadoI1: subtotalStr,
+          itbis1: '18',
+          totalItbis: itbisStr,
+          totalItbis1: itbisStr,
+          montoTotal: montoTotalStr
+        },
+        items: [
+          {
+            indicadorFacturacion: '1',
+            nombreItem: `Anulación total de factura ${ncfModificadoDoc}`.substring(0, 80),
+            indicadorBienoServicio: '1',
+            cantidadItem: '1',
+            unidadMedida: '43',
+            precioUnitarioItem: subtotalStr,
+            montoItem: subtotalStr
           }
+        ],
+        informacionReferencia: {
+          ncfModificado: ncfModificadoDoc,
+          fechaNcfModificado: fechaDocModificado,
+          codigoModificacion: codigoMod
         }
       };
 
-      console.log(`[e-CF DGII] Enviando Nota de Crédito E34 a IMECF para anular ${ncfModificadoDoc}...`);
+      console.log(`[e-CF DGII v2] Enviando Nota de Crédito E34 a ${sendUrl} para anular ${ncfModificadoDoc}...`);
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 9000);
 
       try {
-        const resp = await fetch(`${baseUrl}/api/v1/ecf/send`, {
+        const resp = await fetch(sendUrl, {
           method: 'POST',
           headers: {
             'X-API-Key': apiKey,
@@ -1581,31 +1559,32 @@ async function emitirNotaCreditoE34(factura, motivo, db) {
         clearTimeout(timeoutId);
 
         if (resp.ok) {
-          const data = await resp.json();
-          console.log(`[e-CF DGII] ¡Nota de Crédito E34 aprobada! eNCF: ${data.encf}, TrackId: ${data.trackId}, Estado: ${data.estado}`);
+          const raw = await resp.json();
+          const data = raw.data || raw;
+          console.log(`[e-CF DGII v2] ¡Nota de Crédito E34 aprobada! eNCF: ${data.encf || data.eNCF}, TrackId: ${data.trackId}, Estado: ${data.estado}`);
           timbradoExitosoAPI = true;
-          encfFinal = data.encf || encfLocal;
+          encfFinal = data.encf || data.eNCF || data.ncf || encfLocal;
           codigoSeguridad = data.codigoSeguridad || codigoSeguridad;
           trackId = data.trackId || trackId;
-          qrFiscalURL = data.dgiiUrl || qrFiscalURL;
+          qrFiscalURL = data.dgiiUrl || data.qrUrl || data.qrFiscalURL || qrFiscalURL;
           xmlUrl = data.xmlUrl || null;
           estadoDGII = data.estado || 'Aceptado';
           ambiente = data.ambiente || 'TesteCF';
-          mensajeServicio = 'Nota de Crédito E34 emitida y aceptada oficialmente por la DGII';
+          mensajeServicio = 'Nota de Crédito E34 emitida y aceptada oficialmente por la DGII (v2)';
         } else {
           const errText = await resp.text();
-          console.warn(`[e-CF DGII] Error al emitir E34 en IMECF (${resp.status}): ${errText}`);
+          console.warn(`[e-CF DGII v2] Error al emitir E34 (${resp.status}): ${errText}`);
         }
       } catch (errReq) {
         clearTimeout(timeoutId);
         if (errReq.name === 'AbortError') {
-          console.warn('[e-CF DGII] Timeout (9s) al contactar IMECF para E34, activando contingencia local autorizada.');
+          console.warn('[e-CF DGII v2] Timeout (9s) al contactar API e-CF v2 para E34, activando contingencia local.');
         } else {
-          console.warn('[e-CF DGII] Error de red en E34, contingencia local activada:', errReq.message);
+          console.warn('[e-CF DGII v2] Error de red en E34, contingencia local activada:', errReq.message);
         }
       }
     } catch (e) {
-      console.warn('[e-CF DGII] Error preparando o enviando Nota de Crédito E34:', e.message);
+      console.warn('[e-CF DGII v2] Error preparando o enviando Nota de Crédito E34:', e.message);
     }
   }
 
@@ -1619,7 +1598,7 @@ async function emitirNotaCreditoE34(factura, motivo, db) {
     motivo: motivo || 'Anulación total de la factura',
     fechaEmision: new Date().toISOString(),
     timbreElectronico: true,
-    ambiente: timbradoExitosoAPI ? `DGII ${ambiente} Live (IMECF)` : 'Emisión Fiscal Local Autorizada',
+    ambiente: timbradoExitosoAPI ? `DGII ${ambiente} Live (v2)` : 'Emisión Fiscal Local Autorizada',
     estadoDGII,
     mensajeServicio,
     timbradoExitosoAPI
